@@ -12,6 +12,7 @@ const path = require('path');
 const treeKill = require('tree-kill');
 const session = require('express-session');
 const db = require('./db');
+const sqlEditor = require('./sql-editor');
 
 const app = express();
 const server = http.createServer(app);
@@ -66,7 +67,6 @@ const DB_VARS = [
   'MONGO_URI',
 ];
 
-// Directorio donde se persisten los PIDs de los procesos hijos
 const PIDS_DIR = path.join(__dirname, '.satellite-pids');
 
 function savePid(id, pid) {
@@ -188,6 +188,20 @@ function detectDatabase(appPath) {
   }
 
   return { type: 'Unknown', name: 'No detectada' };
+}
+
+const SQL_EDITOR_DB_VARS = ['DIRECT_URL', 'DATABASE_URL_NON_POOLING', ...DB_VARS];
+
+function getPostgresUrl(appPath) {
+  const envVars = {};
+  for (const file of ENV_FILES) {
+    Object.assign(envVars, parseEnvFile(path.join(appPath, file)));
+  }
+  for (const varName of SQL_EDITOR_DB_VARS) {
+    const val = envVars[varName];
+    if (val && parseConnectionString(val)?.type === 'PostgreSQL') return val;
+  }
+  return null;
 }
 
 
@@ -482,7 +496,6 @@ app.put('/api/apps/:id', requireAuth, async (req, res) => {
   const updatedPath = appPath?.trim() || appData.path;
   const updatedPm = packageManager || appData.packageManager;
 
-  // Re-detect database if path changed
   const database = detectDatabase(updatedPath);
 
   await db.updateAppDetails(id, {
@@ -584,7 +597,134 @@ app.get('/api/apps/:id/errors', requireAuth, (req, res) => {
   res.json({ errors: getState(req.params.id).errors || [] });
 });
 
-// Login page route
+
+function resolveSqlTarget(req, res) {
+  const appData = apps.find(a => a.id === req.params.id);
+  if (!appData) {
+    res.status(404).json({ success: false, message: 'App no encontrada' });
+    return null;
+  }
+  const url = getPostgresUrl(appData.path);
+  if (!url) {
+    res.status(400).json({
+      success: false,
+      message: 'Esta app no tiene una base de datos PostgreSQL detectada. Por ahora el editor solo soporta PostgreSQL.',
+    });
+    return null;
+  }
+  return { appData, url, dbName: parseConnectionString(url)?.name || null };
+}
+
+function auditOwner(req) {
+  return { userId: req.session.userId, userEmail: req.session.userEmail };
+}
+
+app.get('/api/sql/:id/schema', requireAuth, async (req, res) => {
+  const target = resolveSqlTarget(req, res);
+  if (!target) return;
+  try {
+    const tables = await sqlEditor.getSchema(target.url);
+    res.json({ success: true, dbName: target.dbName, tables });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.post('/api/sql/:id/execute', requireAuth, async (req, res) => {
+  const target = resolveSqlTarget(req, res);
+  if (!target) return;
+
+  const { sql, mode, confirmDangerous } = req.body || {};
+  if (!sql || !sql.trim()) {
+    return res.status(400).json({ success: false, message: 'La consulta está vacía' });
+  }
+  if (!['read', 'write'].includes(mode)) {
+    return res.status(400).json({ success: false, message: 'Modo inválido' });
+  }
+
+  const analysis = sqlEditor.analyze(sql);
+  if (analysis.blocked.length) {
+    return res.status(400).json({
+      success: false,
+      message: `No se permiten instrucciones de control de transacción (${analysis.blocked.join(', ')}). Satellite maneja la transacción por ti.`,
+    });
+  }
+  if (mode === 'write' && analysis.dangerous.length && confirmDangerous !== target.dbName) {
+    return res.status(409).json({
+      success: false,
+      needsConfirmation: true,
+      dangerous: analysis.dangerous,
+      dbName: target.dbName,
+      message: `La consulta contiene operaciones peligrosas: ${analysis.dangerous.join(', ')}`,
+    });
+  }
+
+  const owner = auditOwner(req);
+  const auditBase = { ...owner, appId: target.appData.id, dbName: target.dbName, mode, sql };
+  const started = Date.now();
+
+  try {
+    if (mode === 'read') {
+      const results = await sqlEditor.runRead(target.url, sql);
+      const durationMs = Date.now() - started;
+      await db.insertSqlAudit({ ...auditBase, status: 'ok', rowsAffected: 0, durationMs });
+      return res.json({ success: true, mode, durationMs, results });
+    }
+
+    const tx = await sqlEditor.runWrite(target.url, sql, owner, (expired) => {
+      db.updateSqlAuditStatus(expired.id, 'expired').catch(() => { });
+    });
+    const durationMs = Date.now() - started;
+    const rowsAffected = sqlEditor.affectedRows(tx.results);
+    await db.insertSqlAudit({ ...auditBase, status: 'pending', rowsAffected, durationMs, txId: tx.txId });
+    res.json({
+      success: true,
+      mode,
+      durationMs,
+      results: tx.results,
+      rowsAffected,
+      txId: tx.txId,
+      expiresAt: tx.expiresAt,
+    });
+  } catch (err) {
+    const durationMs = Date.now() - started;
+    await db.insertSqlAudit({ ...auditBase, status: 'error', error: err.message, durationMs }).catch(() => { });
+    res.status(400).json({ success: false, message: err.message, position: err.position || null });
+  }
+});
+
+app.post('/api/sql/tx/:txId/:action', requireAuth, async (req, res) => {
+  const { txId, action } = req.params;
+  if (!['commit', 'rollback'].includes(action)) {
+    return res.status(400).json({ success: false, message: 'Acción inválida' });
+  }
+  const tx = sqlEditor.getPendingTx(txId);
+  if (!tx || tx.owner.userId !== req.session.userId) {
+    return res.status(404).json({
+      success: false,
+      message: 'La transacción ya no existe (pudo haber expirado y revertirse automáticamente)',
+    });
+  }
+  try {
+    await sqlEditor.finishTx(txId, action);
+    await db.updateSqlAuditStatus(txId, action === 'commit' ? 'committed' : 'rolled_back');
+    res.json({ success: true, action });
+  } catch (err) {
+    await db.updateSqlAuditStatus(txId, 'error').catch(() => { });
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.get('/api/sql/audit', requireAuth, async (req, res) => {
+  try {
+    const entries = await db.getSqlAudit({ appId: req.query.appId, limit: req.query.limit });
+    res.json({ success: true, entries });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+
 app.get(['/login', '/login/'], (req, res) => {
   if (req.session && req.session.userId) {
     return res.redirect('/');
@@ -592,7 +732,7 @@ app.get(['/login', '/login/'], (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'login.html'));
 });
 
-// Dashboard root
+
 app.get('/', (req, res) => {
   if (!req.session || !req.session.userId) {
     return res.redirect('/login');
@@ -600,7 +740,6 @@ app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-// Catch-all for SPA / other pages
 app.get('*', (req, res) => {
   if (req.path.startsWith('/api/')) return res.status(404).json({ message: 'Not found' });
   if (!req.session || !req.session.userId) {
@@ -628,7 +767,7 @@ async function bootstrap() {
     await loadApps();
     console.log(`  ${apps.length} app(s) cargadas.`);
 
-    // Sincronizar info de BD para cada app
+
     for (const appData of apps) {
       const database = detectDatabase(appData.path);
       if (database.type !== appData.database?.type || database.name !== appData.database?.name) {
@@ -637,7 +776,7 @@ async function bootstrap() {
       }
     }
 
-    // Recuperar procesos que seguían corriendo antes del reinicio de satellite
+
     console.log('  Verificando apps en ejecución...');
     for (const appData of apps) {
       const inUse = await isPortInUse(appData.port);
@@ -655,7 +794,7 @@ async function bootstrap() {
         startPeriodicCheck(appData.id, appData.port);
         console.log(`    ↩  ${appData.name} recuperada (PID ${pid})`);
       } else {
-        // Puerto ocupado pero no logramos obtener el PID — marcamos como corriendo
+
         setState(appData.id, { status: 'running', pid: null, startTime: null, errorCount: 0, errors: [] });
         console.log(`    ↩  ${appData.name} corriendo (PID desconocido)`);
       }

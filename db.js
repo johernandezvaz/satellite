@@ -41,6 +41,24 @@ async function initDB() {
     )
   `);
 
+  await query(`
+    CREATE TABLE IF NOT EXISTS sql_audit (
+      id            SERIAL PRIMARY KEY,
+      user_id       INTEGER,
+      user_email    TEXT,
+      app_id        TEXT NOT NULL,
+      db_name       TEXT,
+      mode          TEXT NOT NULL,
+      sql_text      TEXT NOT NULL,
+      status        TEXT NOT NULL,
+      rows_affected INTEGER,
+      error         TEXT,
+      duration_ms   INTEGER,
+      tx_id         TEXT,
+      created_at    TIMESTAMPTZ DEFAULT NOW()
+    )
+  `);
+
   const seedEmails = [
     'jose.hernandez@safe-demo.con',
     'jose.hernandez@safe-demo.com',
@@ -134,6 +152,36 @@ function rowToApp(row) {
 }
 
 
+async function insertSqlAudit(entry) {
+  const res = await query(`
+    INSERT INTO sql_audit (user_id, user_email, app_id, db_name, mode, sql_text, status,
+                           rows_affected, error, duration_ms, tx_id)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+    RETURNING id
+  `, [entry.userId, entry.userEmail, entry.appId, entry.dbName, entry.mode, entry.sql,
+  entry.status, entry.rowsAffected ?? null, entry.error ?? null, entry.durationMs ?? null,
+  entry.txId ?? null]);
+  return res.rows[0].id;
+}
+
+async function updateSqlAuditStatus(txId, status) {
+  await query('UPDATE sql_audit SET status = $1 WHERE tx_id = $2', [status, txId]);
+}
+
+async function getSqlAudit({ appId, limit = 100 } = {}) {
+  const res = await query(`
+    SELECT id, user_email AS "userEmail", app_id AS "appId", db_name AS "dbName", mode,
+           sql_text AS "sql", status, rows_affected AS "rowsAffected", error,
+           duration_ms AS "durationMs", created_at AS "createdAt"
+    FROM sql_audit
+    WHERE ($1::text IS NULL OR app_id = $1)
+    ORDER BY created_at DESC
+    LIMIT $2
+  `, [appId || null, Math.min(parseInt(limit) || 100, 500)]);
+  return res.rows;
+}
+
+
 async function getUserByEmail(email) {
   const clean = (email || '').trim().toLowerCase();
   const res = await query('SELECT id, email, password_hash FROM users WHERE LOWER(TRIM(email)) = $1', [clean]);
@@ -156,4 +204,7 @@ module.exports = {
   idExists,
   getUserByEmail,
   verifyPassword,
+  insertSqlAudit,
+  updateSqlAuditStatus,
+  getSqlAudit,
 };

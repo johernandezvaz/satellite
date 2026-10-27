@@ -9,7 +9,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.css" />
   <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="sql.css" />
 </head>
 
 <body>
@@ -37,6 +40,26 @@
           </svg>
           <span id="userEmail"></span>
         </div>
+
+        <button class="btn btn-ghost" id="sqlBtn" onclick="openSqlView()">
+          <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5"
+            stroke-linecap="round">
+            <ellipse cx="6.5" cy="2.8" rx="5" ry="1.8" />
+            <path d="M1.5 2.8v7.4c0 1 2.24 1.8 5 1.8s5-.8 5-1.8V2.8M1.5 6.5c0 1 2.24 1.8 5 1.8s5-.8 5-1.8" />
+          </svg>
+          Editor SQL
+        </button>
+
+        <button class="btn btn-ghost" id="panelBtn" onclick="closeSqlView()" style="display:none">
+          <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5"
+            stroke-linecap="round">
+            <rect x="1" y="1" width="4.5" height="4.5" rx="1" />
+            <rect x="7.5" y="1" width="4.5" height="4.5" rx="1" />
+            <rect x="1" y="7.5" width="4.5" height="4.5" rx="1" />
+            <rect x="7.5" y="7.5" width="4.5" height="4.5" rx="1" />
+          </svg>
+          Panel
+        </button>
 
         <button class="btn btn-primary" id="addAppBtn" onclick="openAddModal()">
           <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2"
@@ -104,6 +127,121 @@
       </button>
     </div>
   </main>
+
+  <section class="sql-view" id="sqlView" style="display:none" aria-label="Editor SQL">
+    <div class="sql-toolbar">
+      <select id="sqlApp" class="form-input sql-app-select" onchange="selectSqlApp(this.value)"
+        aria-label="Base de datos"></select>
+
+      <div class="sql-mode" role="group" aria-label="Modo">
+        <button class="sql-mode-btn active" data-mode="read" onclick="setSqlMode('read')">
+          <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M1 6s2-4 5-4 5 4 5 4-2 4-5 4-5-4-5-4z" />
+            <circle cx="6" cy="6" r="1.5" />
+          </svg>
+          Lectura
+        </button>
+        <button class="sql-mode-btn" data-mode="write" onclick="setSqlMode('write')">
+          <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8.5 1.5l2 2L4 10H2V8l6.5-6.5z" />
+          </svg>
+          Escritura
+        </button>
+      </div>
+
+      <div class="sql-toolbar-right">
+        <button class="btn btn-ghost" onclick="openAuditDrawer()">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"
+            stroke-linecap="round">
+            <circle cx="6" cy="6" r="5" />
+            <path d="M6 3v3l2 1.5" />
+          </svg>
+          Bitácora
+        </button>
+        <button class="btn btn-primary sql-run" id="sqlRunBtn" onclick="runSql()" title="Ctrl + Enter">
+          <span id="sqlRunIcon"><svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor">
+              <path d="M2 1.5l7 4-7 4V1.5z" />
+            </svg></span>
+          <span id="sqlRunLabel">Ejecutar</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="sql-write-note">
+      Modo escritura activo: cada ejecución abre una transacción que debes confirmar o revertir.
+    </div>
+
+    <div class="sql-layout">
+      <aside class="sql-side">
+        <div class="sql-side-head">
+          <span class="section-title">Tablas</span>
+          <span class="sql-side-sub" id="sqlSchemaSub">—</span>
+        </div>
+        <input type="text" id="sqlSchemaFilter" class="form-input sql-filter" placeholder="Filtrar tablas..."
+          oninput="renderSqlSchema()" autocomplete="off" />
+        <div class="sql-schema-list" id="sqlSchemaList">
+          <div class="sql-side-empty">Selecciona una app para ver sus tablas</div>
+        </div>
+      </aside>
+
+      <div class="sql-main">
+        <div class="sql-editor-wrap">
+          <textarea id="sqlInput" class="sql-textarea" spellcheck="false" placeholder="SELECT * FROM ..."></textarea>
+        </div>
+
+        <div class="sql-tx-banner" id="sqlTxBanner" style="display:none" role="alert">
+          <div class="sql-tx-info">
+            <strong>Transacción abierta</strong>
+            <span id="sqlTxRows">0 filas afectadas</span>
+            <span class="sql-tx-countdown">Se revierte sola en <b id="sqlTxCountdown">—</b></span>
+          </div>
+          <div class="sql-tx-acts">
+            <button class="btn btn-ghost" onclick="finishSqlTx('rollback')">Revertir</button>
+            <button class="btn btn-commit" onclick="finishSqlTx('commit')">Confirmar (COMMIT)</button>
+          </div>
+        </div>
+
+        <div class="sql-results">
+          <div class="sql-results-head">
+            <div class="sql-tabs" id="sqlResultTabs"></div>
+            <span class="sql-result-meta" id="sqlResultMeta"></span>
+            <button class="btn btn-ghost sql-csv" id="sqlCsvBtn" onclick="exportSqlCsv()" style="display:none">
+              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6"
+                stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6 1v7M3 5l3 3 3-3M1 11h10" />
+              </svg>
+              CSV
+            </button>
+          </div>
+          <div class="sql-result-body" id="sqlResultBody">
+            <div class="sql-placeholder">Ejecuta una consulta con <kbd>Ctrl</kbd> + <kbd>Enter</kbd></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="overlay" id="auditOverlay" onclick="closeAuditDrawer()" aria-hidden="true"></div>
+
+  <aside class="drawer audit-drawer" id="auditDrawer" role="complementary" aria-label="Bitácora SQL">
+    <div class="drawer-head">
+      <div>
+        <div class="drawer-title">Bitácora SQL</div>
+        <div class="drawer-sub" id="auditSub">—</div>
+      </div>
+      <div class="drawer-acts">
+        <button class="btn-icon" onclick="closeAuditDrawer()" aria-label="Cerrar bitácora">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round">
+            <path d="M1 1l12 12M13 1L1 13" />
+          </svg>
+        </button>
+      </div>
+    </div>
+    <div class="audit-log" id="auditLog"></div>
+  </aside>
 
   <div class="overlay" id="drawerOverlay" onclick="closeDrawer()" aria-hidden="true"></div>
 
@@ -224,7 +362,13 @@
 
   <div class="toasts" id="toastContainer" aria-live="assertive" aria-atomic="true"></div>
 
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/sql/sql.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/sql-hint.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/matchbrackets.min.js"></script>
   <script src="app.js"></script>
+  <script src="sql.js"></script>
 </body>
 
 </html>
