@@ -348,6 +348,7 @@ async function doStart(id) {
   const r = await api('POST', `/api/apps/${id}/start`);
   if (!r) return;
   if (!r.success) toast(r.message || 'Error al iniciar', 'error');
+  else if (r.adopted) toast(r.message, 'info');
   else toast(`Iniciando ${appsMap[id]?.name}...`, 'info');
 }
 

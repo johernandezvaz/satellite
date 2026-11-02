@@ -53,6 +53,9 @@ let apps = [];
 const procState = {};
 const childProcs = {};
 const polls = {};
+const busy = new Set();
+const RECONCILE_MS = 10000;
+const missedChecks = {};
 
 const ENV_FILES = ['.env', '.env.local', '.env.production', '.env.development'];
 
@@ -111,8 +114,11 @@ function getPidFromPort(port) {
       if (err || !stdout.trim()) return resolve(null);
       if (process.platform === 'win32') {
         for (const line of stdout.split('\n')) {
-          const m = line.match(/LISTENING\s+(\d+)/);
-          if (m) return resolve(parseInt(m[1], 10));
+          const cols = line.trim().split(/\s+/);
+          if (cols.length >= 5 && cols[3] === 'LISTENING' && cols[1].endsWith(`:${port}`)) {
+            const pid = parseInt(cols[4], 10);
+            if (pid) return resolve(pid);
+          }
         }
         return resolve(null);
       }
@@ -262,7 +268,6 @@ function startHealthPoll(id, port) {
         setState(id, { status: 'running' });
         broadcast({ type: 'status', id, status: 'running' });
         clearPoll(id);
-        startPeriodicCheck(id, port);
       }
     });
     socket.on('error', () => socket.destroy());
@@ -271,28 +276,85 @@ function startHealthPoll(id, port) {
   }, 5000);
 }
 
-function startPeriodicCheck(id, port) {
-  clearPoll(`${id}_check`);
-  polls[`${id}_check`] = setInterval(() => {
+async function adoptRunning(appData) {
+  let pid = loadPid(appData.id);
+  if (!pid || !isProcessAlive(pid)) pid = await getPidFromPort(appData.port);
+
+  if (pid) {
+    if (!childProcs[appData.id]) childProcs[appData.id] = { pid };
+    savePid(appData.id, pid);
+  }
+  const st = getState(appData.id);
+  setState(appData.id, { status: 'running', pid: pid || null, startTime: st.startTime || null });
+  missedChecks[appData.id] = 0;
+  broadcast({ type: 'status', id: appData.id, status: 'running' });
+  return pid;
+}
+
+async function reconcileAll() {
+  for (const appData of apps) {
+    const { id } = appData;
+    if (busy.has(id)) continue;
     const st = getState(id);
-    if (st.status !== 'running') { clearPoll(`${id}_check`); return; }
-    const socket = new net.Socket();
-    socket.setTimeout(3000);
-    socket.on('connect', () => socket.destroy());
-    socket.on('error', () => socket.destroy());
-    socket.on('timeout', () => socket.destroy());
-    try { socket.connect(port, '127.0.0.1'); } catch { }
-  }, 15000);
+    if (st.status === 'starting') continue;
+
+    const inUse = await isPortInUse(appData.port);
+    if (inUse && st.status !== 'running') {
+      const pid = await adoptRunning(appData);
+      console.log(`    ↩  ${appData.name} detectada en el puerto ${appData.port} (PID ${pid || 'desconocido'})`);
+    } else if (!inUse && st.status === 'running') {
+      missedChecks[id] = (missedChecks[id] || 0) + 1;
+      if (missedChecks[id] >= 2 && !childProcs[id]?.kill) {
+        missedChecks[id] = 0;
+        delete childProcs[id];
+        clearPid(id);
+        setState(id, { status: 'stopped', pid: null });
+        broadcast({ type: 'status', id, status: 'stopped' });
+      }
+    } else {
+      missedChecks[id] = 0;
+    }
+  }
+}
+
+function waitForPortFree(port, timeoutMs) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const tick = async () => {
+      if (!(await isPortInUse(port))) return resolve(true);
+      if (Date.now() - started > timeoutMs) return resolve(false);
+      setTimeout(tick, 500);
+    };
+    tick();
+  });
+}
+
+function killTree(pid) {
+  return new Promise((resolve) => {
+    treeKill(pid, 'SIGTERM', (err) => {
+      if (!err) return resolve();
+      treeKill(pid, 'SIGKILL', () => resolve());
+    });
+  });
 }
 
 
-function startApp(id) {
+async function startApp(id) {
   const appData = apps.find(a => a.id === id);
   if (!appData) return { success: false, message: 'App no encontrada' };
 
   const st = getState(id);
   if (st.status === 'running' || st.status === 'starting') {
     return { success: false, message: 'La app ya está corriendo' };
+  }
+
+  if (await isPortInUse(appData.port)) {
+    const pid = await adoptRunning(appData);
+    return {
+      success: true,
+      adopted: true,
+      message: `Ya había un proceso escuchando en el puerto ${appData.port} (PID ${pid || 'desconocido'}). Se marcó como corriendo; detenla para reiniciarla.`,
+    };
   }
 
   const cmd = appData.packageManager === 'pnpm' ? 'pnpm' : 'npm';
@@ -336,7 +398,6 @@ function startApp(id) {
           setState(id, { status: 'running' });
           broadcast({ type: 'status', id, status: 'running' });
           clearPoll(id);
-          startPeriodicCheck(id, appData.port);
         }
       }
       if (isErrorLine(line)) pushError(id, line);
@@ -347,6 +408,7 @@ function startApp(id) {
   proc.stderr.on('data', handleOutput);
 
   proc.on('close', (code) => {
+    if (childProcs[id] !== proc) return; 
     clearPid(id);
     const current = getState(id);
     if (current.status !== 'stopped') {
@@ -359,40 +421,56 @@ function startApp(id) {
     }
     delete childProcs[id];
     clearPoll(id);
-    clearPoll(`${id}_check`);
   });
 
   proc.on('error', (err) => {
+    if (childProcs[id] !== proc) return;
     setState(id, { status: 'error', pid: null });
     broadcast({ type: 'status', id, status: 'error' });
     pushError(id, err.message);
     delete childProcs[id];
     clearPoll(id);
-    clearPoll(`${id}_check`);
   });
 
   startHealthPoll(id, appData.port);
   return { success: true };
 }
 
-function stopApp(id) {
-  clearPoll(id);
-  clearPoll(`${id}_check`);
+async function stopApp(id) {
+  const appData = apps.find(a => a.id === id);
+  if (!appData) return { success: false, message: 'App no encontrada' };
 
-  const proc = childProcs[id];
-  if (proc && proc.pid) {
-    treeKill(proc.pid, 'SIGTERM', (err) => {
-      if (err) {
-        try { treeKill(proc.pid, 'SIGKILL'); } catch { }
-      }
-    });
+  busy.add(id);
+  try {
+    clearPoll(id);
+
+    const proc = childProcs[id];
     delete childProcs[id];
-  }
-  clearPid(id);
+    if (proc && proc.pid) await killTree(proc.pid);
 
-  setState(id, { status: 'stopped', pid: null });
-  broadcast({ type: 'status', id, status: 'stopped' });
-  return { success: true };
+    for (let i = 0; i < 3 && await isPortInUse(appData.port); i++) {
+      const pid = await getPidFromPort(appData.port);
+      if (pid) await killTree(pid);
+      if (await waitForPortFree(appData.port, 4000)) break;
+    }
+    clearPid(id);
+
+    if (await isPortInUse(appData.port)) {
+      const pid = await getPidFromPort(appData.port);
+      setState(id, { status: 'running', pid: pid || null });
+      broadcast({ type: 'status', id, status: 'running' });
+      return {
+        success: false,
+        message: `No se pudo liberar el puerto ${appData.port} (PID ${pid || 'desconocido'}). Puede requerir permisos de administrador.`,
+      };
+    }
+
+    setState(id, { status: 'stopped', pid: null });
+    broadcast({ type: 'status', id, status: 'stopped' });
+    return { success: true };
+  } finally {
+    busy.delete(id);
+  }
 }
 
 app.use(express.json());
@@ -529,21 +607,21 @@ app.delete('/api/apps/:id', requireAuth, async (req, res) => {
   res.json({ success: true });
 });
 
-app.post('/api/apps/:id/start', requireAuth, (req, res) => {
-  const result = startApp(req.params.id);
+app.post('/api/apps/:id/start', requireAuth, async (req, res) => {
+  const result = await startApp(req.params.id);
   res.status(result.success ? 200 : 400).json(result);
 });
 
-app.post('/api/apps/:id/stop', requireAuth, (req, res) => {
-  const result = stopApp(req.params.id);
+app.post('/api/apps/:id/stop', requireAuth, async (req, res) => {
+  const result = await stopApp(req.params.id);
   res.status(result.success ? 200 : 400).json(result);
 });
 
 app.post('/api/apps/:id/restart', requireAuth, async (req, res) => {
   const { id } = req.params;
-  stopApp(id);
-  await new Promise(r => setTimeout(r, 2500));
-  const result = startApp(id);
+  const stopped = await stopApp(id);
+  if (!stopped.success) return res.status(400).json(stopped);
+  const result = await startApp(id);
   res.status(result.success ? 200 : 400).json(result);
 });
 
@@ -778,27 +856,8 @@ async function bootstrap() {
 
 
     console.log('  Verificando apps en ejecución...');
-    for (const appData of apps) {
-      const inUse = await isPortInUse(appData.port);
-      if (!inUse) continue;
-
-      let pid = loadPid(appData.id);
-      if (!pid || !isProcessAlive(pid)) {
-        pid = await getPidFromPort(appData.port);
-      }
-
-      if (pid) {
-        childProcs[appData.id] = { pid };
-        savePid(appData.id, pid);
-        setState(appData.id, { status: 'running', pid, startTime: null, errorCount: 0, errors: [] });
-        startPeriodicCheck(appData.id, appData.port);
-        console.log(`    ↩  ${appData.name} recuperada (PID ${pid})`);
-      } else {
-
-        setState(appData.id, { status: 'running', pid: null, startTime: null, errorCount: 0, errors: [] });
-        console.log(`    ↩  ${appData.name} corriendo (PID desconocido)`);
-      }
-    }
+    await reconcileAll();
+    setInterval(() => { reconcileAll().catch(() => { }); }, RECONCILE_MS);
 
     server.listen(PORT, HOST, () => {
       console.log(`\n  🛰️  Satellite corriendo en:`);
