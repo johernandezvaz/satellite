@@ -59,22 +59,7 @@ async function initDB() {
     )
   `);
 
-  const seedEmails = [
-    'jose.hernandez@safe-demo.con',
-    'jose.hernandez@safe-demo.com',
-  ];
-  const seedPassword = 'Johervaz0799!';
-  const hash = await bcrypt.hash(seedPassword, 12);
-
-  for (const email of seedEmails) {
-    const existing = await query('SELECT id FROM users WHERE LOWER(email) = LOWER($1)', [email]);
-    if (existing.rows.length === 0) {
-      await query('INSERT INTO users (email, password_hash) VALUES ($1, $2)', [email, hash]);
-      console.log('  [DB] Usuario inicial creado:', email);
-    } else {
-      await query('UPDATE users SET password_hash = $1 WHERE LOWER(email) = LOWER($2)', [hash, email]);
-    }
-  }
+  // Los usuarios se administran solo con scripts/create-user.js y scripts/reset-password.js.
 }
 
 
@@ -192,9 +177,39 @@ async function verifyPassword(plainText, hash) {
   return bcrypt.compare(plainText, hash);
 }
 
+const BCRYPT_COST = 12;
+
+async function hashPassword(plainText) {
+  return bcrypt.hash(plainText, BCRYPT_COST);
+}
+
+async function createUser(email, passwordHash) {
+  const res = await query(
+    'INSERT INTO users (email, password_hash) VALUES ($1, $2) RETURNING id',
+    [email.trim().toLowerCase(), passwordHash]
+  );
+  return res.rows[0].id;
+}
+
+async function setPasswordHash(email, passwordHash) {
+  const res = await query(
+    'UPDATE users SET password_hash = $1 WHERE LOWER(TRIM(email)) = $2',
+    [passwordHash, email.trim().toLowerCase()]
+  );
+  return res.rowCount;
+}
+
+async function close() {
+  await pool.end();
+}
+
 module.exports = {
   query,
+  close,
   initDB,
+  hashPassword,
+  createUser,
+  setPasswordHash,
   getApps,
   upsertApp,
   updateAppDetails,

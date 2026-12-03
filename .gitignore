@@ -1,3 +1,14 @@
 prompt.md
 node_modules
 .satellite-pids
+docs
+DECISION.md
+
+# Secretos y datos locales (Fase 0)
+.env
+.env.*
+!.env.example
+satellite.sql
+*.dump
+apps.json
+build/

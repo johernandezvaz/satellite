@@ -43,7 +43,11 @@ function connectWS() {
   ws = new WebSocket(`${protocol}//${location.host}`);
 
   ws.onopen = () => setConn(true);
-  ws.onclose = () => { setConn(false); setTimeout(connectWS, 3500); };
+  // Si la sesión expiró, el servidor rechaza el WebSocket (401): checkAuth redirige a /login.
+  ws.onclose = () => {
+    setConn(false);
+    setTimeout(async () => { if (await checkAuth()) connectWS(); }, 3500);
+  };
   ws.onerror = () => ws.close();
 
   ws.onmessage = ({ data }) => {

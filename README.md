@@ -143,11 +143,15 @@ Satellite analiza automáticamente el entorno de cada aplicación registrada sin
 
 ## 🔐 Autenticación & Seguridad
 
-- **Sesiones**: Gestionadas mediante `express-session` con cookies `httpOnly`.
-- **Protección de Rutas**: Todas las rutas de `/api/apps/*` requieren sesión activa (`requireAuth`). Las peticiones no autorizadas retornan código `401 Unauthorized`.
-- **Usuario Inicial de Administrador**:
-  - Correo: `` (también soporta `.con`)
-  - Contraseña por defecto: `` (hasheada con `bcrypt`)
+- **Sesiones**: Gestionadas mediante `express-session` con cookies `httpOnly`. `SESSION_SECRET` es **obligatorio**: Satellite no arranca sin él.
+- **Protección de Rutas**: Todas las rutas de `/api/apps/*` y `/api/sql/*` requieren sesión activa (`requireAuth`). Las peticiones no autorizadas retornan código `401 Unauthorized`.
+- **WebSocket**: la sesión se valida en el upgrade; sin sesión válida se responde `401` y no se abre el socket. Al cerrar sesión se cierran los sockets de esa sesión.
+- **Límite de login**: 5 intentos por minuto por IP (correctos o no); el siguiente recibe `429` con `Retry-After`.
+- **Usuarios**: no hay usuarios ni contraseñas por defecto en el código. Se administran con scripts (la contraseña se pide oculta, nunca como argumento; mínimo 12 caracteres, hash bcrypt cost 12):
+  ```powershell
+  node scripts/create-user.js correo@dominio.com
+  node scripts/reset-password.js correo@dominio.com
+  ```
 
 ---
 
@@ -215,11 +219,11 @@ Satellite analiza automáticamente el entorno de cada aplicación registrada sin
 - `pnpm` o `npm`
 
 ### 2. Configuración de Variables de Entorno (`.env`)
-Crear un archivo `.env` en la raíz del proyecto:
+Copiar `.env.example` a `.env` en la raíz del proyecto y completarlo. `.env` **no se versiona**.
 
 ```env
 DATABASE_URL=postgresql://postgres:TU_PASSWORD@localhost:5432/satellite
-SESSION_SECRET=genera_una_clave_secreta_aleatoria_aqui
+SESSION_SECRET=   # node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 ```
 
 ### 3. Instalación de Dependencias
@@ -227,7 +231,18 @@ SESSION_SECRET=genera_una_clave_secreta_aleatoria_aqui
 pnpm install
 ```
 
-### 4. Iniciar Satellite
+### 4. Crear el primer usuario
+```bash
+node scripts/create-user.js correo@dominio.com
+```
+
+### 5. Pruebas
+```bash
+pnpm test
+```
+Las pruebas de punta a punta crean y borran una BD temporal `satellite_test_*` en el servidor de `DATABASE_URL`; se omiten si no hay Postgres.
+
+### 6. Iniciar Satellite
 ```bash
 pnpm run serve
 ```

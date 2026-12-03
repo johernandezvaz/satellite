@@ -13,10 +13,34 @@ const treeKill = require('tree-kill');
 const session = require('express-session');
 const db = require('./db');
 const sqlEditor = require('./sql-editor');
+const { requireSessionSecret } = require('./lib/config');
+const { createLoginRateLimiter } = require('./lib/login-rate-limit');
+const { createAuthenticatedWss } = require('./lib/ws-auth');
+
+let SESSION_SECRET;
+try {
+  SESSION_SECRET = requireSessionSecret(process.env);
+} catch (err) {
+  console.error(`\n  [ERROR] ${err.message}\n`);
+  process.exit(1);
+}
 
 const app = express();
 const server = http.createServer(app);
-const wss = new WebSocket.Server({ server });
+
+const sessionMiddleware = session({
+  secret: SESSION_SECRET,
+  resave: false,
+  saveUninitialized: false,
+  cookie: {
+    secure: false,
+    httpOnly: true,
+    maxAge: 8 * 60 * 60 * 1000,
+  },
+});
+
+const { wss, closeSession: closeSessionSockets } = createAuthenticatedWss(server, sessionMiddleware);
+const loginRateLimiter = createLoginRateLimiter({ max: 5, windowMs: 60_000 });
 
 const PORT = process.env.PORT || 4570;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -475,16 +499,7 @@ async function stopApp(id) {
 
 app.use(express.json());
 
-app.use(session({
-  secret: process.env.SESSION_SECRET || 'satellite-secret-fallback',
-  resave: false,
-  saveUninitialized: false,
-  cookie: {
-    secure: false,
-    httpOnly: true,
-    maxAge: 8 * 60 * 60 * 1000,
-  },
-}));
+app.use(sessionMiddleware);
 
 app.use(express.static(path.join(__dirname, 'public'), { index: false }));
 app.use('/assets', express.static(path.join(__dirname, 'assets')));
@@ -495,7 +510,7 @@ function requireAuth(req, res, next) {
 }
 
 
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/login', loginRateLimiter.middleware, async (req, res) => {
   const { email, password } = req.body || {};
   if (!email || !password) {
     return res.status(400).json({ success: false, message: 'Credenciales requeridas' });
@@ -514,7 +529,11 @@ app.post('/api/auth/login', async (req, res) => {
 });
 
 app.post('/api/auth/logout', (req, res) => {
-  req.session.destroy(() => res.json({ success: true }));
+  const sid = req.sessionID;
+  req.session.destroy(() => {
+    closeSessionSockets(sid);
+    res.json({ success: true });
+  });
 });
 
 app.get('/api/auth/me', (req, res) => {
