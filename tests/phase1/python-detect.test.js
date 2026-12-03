@@ -224,12 +224,20 @@ test('autodetección: una carpeta de ejemplo por stack', () => {
   assert.equal(r.stack, 'nextjs');
   assert.deepEqual(r.services, [{ role: 'web', kind: 'nextjs', cwd: '.', packageManager: 'npm' }]);
 
-  // FastAPI sin Next.js: no soportado todavía.
+  // FastAPI sin Next.js: stack "fastapi" con un solo servicio api.
   const solo = copyFixture('nextjs-fastapi');
   fs.rmSync(path.join(solo, 'frontend'), { recursive: true });
   r = detectProject(solo, { platform: 'win32' });
-  assert.equal(r.stack, null);
-  assert.ok(r.warnings.some(w => /no soporta/.test(w)));
+  assert.equal(r.stack, 'fastapi');
+  assert.deepEqual(r.services.map(s => [s.role, s.kind, s.cwd, s.entry]), [['api', 'fastapi', 'backend', 'main:app']]);
+  assert.ok(!r.warnings.some(w => /no soporta/.test(w)));
+
+  // Flask sin Next.js: stack "flask".
+  const soloFlask = copyFixture('nextjs-flask');
+  for (const d of fs.readdirSync(soloFlask)) if (d !== 'api') fs.rmSync(path.join(soloFlask, d), { recursive: true });
+  r = detectProject(soloFlask, { platform: 'win32' });
+  assert.equal(r.stack, 'flask');
+  assert.deepEqual(r.services.map(s => [s.role, s.kind, s.cwd, s.entry]), [['api', 'flask', 'api', 'app:create_app()']]);
 
   r = detectProject(fs.mkdtempSync(path.join(os.tmpdir(), 'satellite-vacio-')));
   assert.equal(r.stack, null);

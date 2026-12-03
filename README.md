@@ -58,9 +58,11 @@
 | `nextjs` | `web`: Next.js (npm o pnpm) |
 | `nextjs+fastapi` | `web`: Next.js + `api`: FastAPI (uvicorn) |
 | `nextjs+flask` | `web`: Next.js + `api`: Flask (waitress) |
+| `fastapi` | `api`: FastAPI (uvicorn), sin Next.js |
+| `flask` | `api`: Flask (waitress), sin Next.js |
 | `django` | `api`: Django (waitress), sin Next.js |
 
-Cualquier otra combinación se rechaza con `400` y un mensaje claro. El registro vive en `lib/stacks.js` (qué roles y tipos lleva cada stack) y `lib/runners/` (cómo se lanza cada tipo de servicio). Agregar un stack nuevo — por ejemplo FastAPI solo — es agregar una entrada en `STACKS` (y en el selector del formulario); el ciclo de vida (`lib/lifecycle.js`) no cambia.
+Cualquier otra combinación se rechaza con `400` y un mensaje claro. El registro vive en `lib/stacks.js` (qué roles y tipos lleva cada stack) y `lib/runners/` (cómo se lanza cada tipo de servicio). Agregar un stack nuevo — así se agregaron `fastapi` y `flask` solos — es agregar una entrada en `STACKS` (y en el selector del formulario); el ciclo de vida (`lib/lifecycle.js`) no cambia.
 
 | Módulo | Responsabilidad |
 |---|---|
@@ -319,7 +321,7 @@ Validaciones (todo se guarda en una transacción):
 - `pythonPath` (opcional): ruta absoluta existente.
 - `envFiles` (opcional, solo Python): nombres `.env` / `.env.*` de la carpeta del servicio, en orden de precedencia (el primero gana), máximo 10. Vacío = `.env.local`, `.env`.
 
-Autodetección (`POST /api/apps/detect`): busca en la raíz y en `frontend`, `web`, `client`, `backend`, `api`, `server`. Next.js por `next` en `dependencies` (`pnpm-lock.yaml` → pnpm, `package-lock.json` → npm; avisa si falta el script `serve`); Django por `manage.py` (`DJANGO_SETTINGS_MODULE` → `<proyecto>.wsgi:application`); FastAPI / Flask por `requirements.txt` o `pyproject.toml`, con la entrada buscada en `main.py`, `app.py`, `app/main.py`, `src/main.py`, `wsgi.py` (`X = FastAPI(`, `X = Flask(` o `def create_app(`). Reporta el venv encontrado o su ausencia. Los puertos propuestos son los siguientes libres de 4551–4561 (y desde 4562 si se agota).
+Autodetección (`POST /api/apps/detect`): busca en la raíz y en `frontend`, `web`, `client`, `backend`, `api`, `server`. Next.js por `next` en `dependencies` (`pnpm-lock.yaml` → pnpm, `package-lock.json` → npm; avisa si falta el script `serve`); Django por `manage.py` (`DJANGO_SETTINGS_MODULE` → `<proyecto>.wsgi:application`); FastAPI / Flask por `requirements.txt` o `pyproject.toml`, con la entrada buscada en `main.py`, `app.py`, `app/main.py`, `src/main.py`, `wsgi.py` (`X = FastAPI(`, `X = Flask(` o `def create_app(`). Sin Next.js, FastAPI o Flask se sugieren como stack `fastapi` o `flask` (un solo servicio `api`). Reporta el venv encontrado o su ausencia. Los puertos propuestos son los siguientes libres de 4551–4561 (y desde 4562 si se agota).
 
 ### Eventos WebSocket (`ws://localhost:4570`)
 - `init`: Envía la lista completa de aplicaciones y estados al conectar.

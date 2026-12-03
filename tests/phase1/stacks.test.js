@@ -17,19 +17,21 @@ function project(...dirs) {
 const web = (o = {}) => ({ role: 'web', kind: 'nextjs', cwd: 'frontend', port: 4552, packageManager: 'pnpm', ...o });
 const api = (kind, o = {}) => ({ role: 'api', kind, cwd: 'backend', port: 4553, entry: 'main:app', pythonPath: null, ...o });
 
-test('stacks: los 4 stacks válidos se aceptan', () => {
+test('stacks: los 6 stacks válidos se aceptan', () => {
   const root = project('frontend', 'backend');
   const ok = [
     { stack: 'nextjs', services: [web()] },
     { stack: 'nextjs+fastapi', services: [web(), api('fastapi')] },
     { stack: 'nextjs+flask', services: [web(), api('flask', { entry: 'app:create_app()' })] },
+    { stack: 'fastapi', services: [api('fastapi')] },
+    { stack: 'flask', services: [api('flask', { cwd: '.', entry: 'app:create_app()' })] },
     { stack: 'django', services: [api('django', { entry: 'miproyecto.wsgi:application' })] },
   ];
   for (const body of ok) {
     const r = validateAppInput({ name: 'X', path: root, ...body });
     assert.equal(r.ok, true, `${body.stack}: ${r.message}`);
   }
-  assert.deepEqual(Object.keys(STACKS).sort(), ['django', 'nextjs', 'nextjs+fastapi', 'nextjs+flask']);
+  assert.deepEqual(Object.keys(STACKS).sort(), ['django', 'fastapi', 'flask', 'nextjs', 'nextjs+fastapi', 'nextjs+flask']);
 });
 
 test('stacks: el orden de servicios queda api primero', () => {
@@ -41,7 +43,9 @@ test('stacks: el orden de servicios queda api primero', () => {
 test('stacks: combinaciones inválidas se rechazan', () => {
   const root = project('frontend', 'backend');
   const bad = [
-    [{ stack: 'fastapi', services: [api('fastapi')] }, /Stack no soportado/],
+    [{ stack: 'fastapi+django', services: [api('fastapi')] }, /Stack no soportado/],
+    [{ stack: 'fastapi', services: [web(), api('fastapi')] }, /requiere exactamente/],
+    [{ stack: 'flask', services: [api('fastapi')] }, /requiere exactamente/],
     [{ stack: 'nextjs+django', services: [web(), api('django')] }, /Stack no soportado/],
     [{ stack: 'nextjs', services: [web(), api('fastapi')] }, /requiere exactamente/],
     [{ stack: 'nextjs+fastapi', services: [web(), api('flask')] }, /requiere exactamente/],

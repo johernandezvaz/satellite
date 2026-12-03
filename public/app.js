@@ -174,12 +174,16 @@ const STACK_LABELS = {
   'nextjs': 'Next.js',
   'nextjs+fastapi': 'Next.js + FastAPI',
   'nextjs+flask': 'Next.js + Flask',
+  'fastapi': 'FastAPI',
+  'flask': 'Flask',
   'django': 'Django',
 };
 const STACK_SERVICES = {
   'nextjs': [{ role: 'web', kind: 'nextjs' }],
   'nextjs+fastapi': [{ role: 'web', kind: 'nextjs' }, { role: 'api', kind: 'fastapi' }],
   'nextjs+flask': [{ role: 'web', kind: 'nextjs' }, { role: 'api', kind: 'flask' }],
+  'fastapi': [{ role: 'api', kind: 'fastapi' }],
+  'flask': [{ role: 'api', kind: 'flask' }],
   'django': [{ role: 'api', kind: 'django' }],
 };
 const ENTRY_PLACEHOLDERS = {
@@ -646,7 +650,8 @@ function renderStackFields() {
     const [ph, hint] = ENTRY_PLACEHOLDERS[apiSvc.kind];
     $('apiEntry').placeholder = ph;
     $('apiEntryHint').textContent = hint;
-    $('apiCwd').placeholder = stack === 'django' ? '.' : 'backend';
+    // Sin Next.js el backend suele estar en la raíz.
+    $('apiCwd').placeholder = web ? 'backend' : '.';
   }
 }
 
