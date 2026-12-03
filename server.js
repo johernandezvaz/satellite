@@ -1,21 +1,29 @@
 'use strict';
 
-require('dotenv').config();
+const dotenvResult = require('dotenv').config();
+// Claves definidas en el .env de Satellite: no deben llegar a los procesos hijos.
+const SATELLITE_ENV_KEYS = Object.keys(dotenvResult.parsed || {});
 
 const express = require('express');
 const http = require('http');
 const WebSocket = require('ws');
-const { spawn, exec } = require('child_process');
-const net = require('net');
+const { execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const treeKill = require('tree-kill');
 const session = require('express-session');
 const db = require('./db');
 const sqlEditor = require('./sql-editor');
 const { requireSessionSecret } = require('./lib/config');
 const { createLoginRateLimiter } = require('./lib/login-rate-limit');
 const { createAuthenticatedWss } = require('./lib/ws-auth');
+const { buildChildEnv } = require('./lib/env');
+const { detectServiceDatabase, getPostgresUrl, parseConnectionString } = require('./lib/detect-db');
+const { validateAppInput, normalizeLegacyBody, resolveCwdInside, aggregateStatus, sortForStart, SATELLITE_PORT } = require('./lib/stacks');
+const { runStep, runSteps } = require('./lib/steps');
+const { getRunner, RUNNERS } = require('./lib/runners');
+const { createLifecycle, isPortInUse } = require('./lib/lifecycle');
+const { detectProject, suggestPorts } = require('./lib/detect-project');
+const { createGrouper } = require('./lib/log-classifier');
 
 let SESSION_SECRET;
 try {
@@ -46,198 +54,11 @@ const PORT = process.env.PORT || 4570;
 const HOST = process.env.HOST || '0.0.0.0';
 
 
-const ERROR_PATTERNS = [
-  /error:/i,
-  /ECONNREFUSED/,
-  /TypeError/,
-  /SyntaxError/,
-  /ReferenceError/,
-  /UnhandledPromise/,
-  /ENOENT/,
-  /ETIMEDOUT/,
-  /EADDRINUSE/,
-  /failed to compile/i,
-  /Build error/i,
-  /Module not found/i,
-  /Cannot find module/i,
-  /Unhandled rejection/i,
-  /Application error/i,
-];
-
-const IGNORE_PATTERNS = [
-  /^\s*$/,
-  /Compiling/,
-  /[\u2713\u25b6\u25cf]/,
-  /^\s+at\s/,
-  /^\s*\(http/,
-];
-
+const PIDS_DIR = path.join(__dirname, '.satellite-pids');
+const RECONCILE_MS = 10000;
+const RESTART_DELAY_MS = 2500;
 
 let apps = [];
-const procState = {};
-const childProcs = {};
-const polls = {};
-const busy = new Set();
-const RECONCILE_MS = 10000;
-const missedChecks = {};
-
-const ENV_FILES = ['.env', '.env.local', '.env.production', '.env.development'];
-
-const DB_VARS = [
-  'DATABASE_URL',
-  'DIRECT_URL',
-  'POSTGRES_URL',
-  'POSTGRES_PRISMA_URL',
-  'DATABASE_URL_NON_POOLING',
-  'MYSQL_URL',
-  'MONGODB_URI',
-  'MONGO_URI',
-];
-
-const PIDS_DIR = path.join(__dirname, '.satellite-pids');
-
-function savePid(id, pid) {
-  try {
-    fs.mkdirSync(PIDS_DIR, { recursive: true });
-    fs.writeFileSync(path.join(PIDS_DIR, `${id}.pid`), String(pid), 'utf8');
-  } catch { }
-}
-
-function loadPid(id) {
-  try {
-    const raw = fs.readFileSync(path.join(PIDS_DIR, `${id}.pid`), 'utf8').trim();
-    return parseInt(raw, 10) || null;
-  } catch { return null; }
-}
-
-function clearPid(id) {
-  try { fs.unlinkSync(path.join(PIDS_DIR, `${id}.pid`)); } catch { }
-}
-
-function isProcessAlive(pid) {
-  try { process.kill(pid, 0); return true; } catch { return false; }
-}
-
-function isPortInUse(port) {
-  return new Promise((resolve) => {
-    const s = new net.Socket();
-    s.setTimeout(500);
-    s.on('connect', () => { s.destroy(); resolve(true); });
-    s.on('error', () => resolve(false));
-    s.on('timeout', () => { s.destroy(); resolve(false); });
-    try { s.connect(port, '127.0.0.1'); } catch { resolve(false); }
-  });
-}
-
-function getPidFromPort(port) {
-  return new Promise((resolve) => {
-    const cmd = process.platform === 'win32'
-      ? `netstat -ano | findstr :${port}`
-      : `lsof -ti :${port} -sTCP:LISTEN`;
-    exec(cmd, { shell: true }, (err, stdout) => {
-      if (err || !stdout.trim()) return resolve(null);
-      if (process.platform === 'win32') {
-        for (const line of stdout.split('\n')) {
-          const cols = line.trim().split(/\s+/);
-          if (cols.length >= 5 && cols[3] === 'LISTENING' && cols[1].endsWith(`:${port}`)) {
-            const pid = parseInt(cols[4], 10);
-            if (pid) return resolve(pid);
-          }
-        }
-        return resolve(null);
-      }
-      resolve(parseInt(stdout.trim().split('\n')[0], 10) || null);
-    });
-  });
-}
-
-function parseEnvFile(filePath) {
-  const vars = {};
-  try {
-    const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const eqIdx = trimmed.indexOf('=');
-      if (eqIdx === -1) continue;
-      const key = trimmed.slice(0, eqIdx).trim();
-      let val = trimmed.slice(eqIdx + 1).trim();
-
-      if ((val.startsWith('"') && val.endsWith('"')) ||
-        (val.startsWith("'") && val.endsWith("'"))) {
-        val = val.slice(1, -1);
-      }
-      vars[key] = val;
-    }
-  } catch { /* file not accessible */ }
-  return vars;
-}
-
-
-function parseConnectionString(url) {
-  if (!url) return null;
-
-  if (/^file:|\.db$|\.sqlite$/i.test(url)) {
-    const fileName = path.basename(url.replace(/^file:/, ''));
-    return { type: 'SQLite', name: fileName };
-  }
-
-  try {
-    const parsed = new URL(url);
-    const protocol = parsed.protocol.replace(':', '').toLowerCase();
-    const dbName = parsed.pathname.replace(/^\//, '').split('?')[0] || 'Unknown';
-
-    let type = 'Unknown';
-    if (/postgres|postgresql/.test(protocol)) type = 'PostgreSQL';
-    else if (/mysql/.test(protocol)) type = 'MySQL';
-    else if (/mongodb/.test(protocol)) type = 'MongoDB';
-    else if (/sqlite/.test(protocol)) type = 'SQLite';
-    else if (/mssql|sqlserver/.test(protocol)) type = 'SQL Server';
-
-    return { type, name: dbName };
-  } catch {
-    return null;
-  }
-}
-
-
-function detectDatabase(appPath) {
-  const envVars = {};
-
-  for (const file of ENV_FILES) {
-    const full = path.join(appPath, file);
-    Object.assign(envVars, parseEnvFile(full));
-  }
-
-  for (const varName of DB_VARS) {
-    const val = envVars[varName];
-    if (val) {
-      const result = parseConnectionString(val);
-      if (result) return result;
-    }
-  }
-
-  return { type: 'Unknown', name: 'No detectada' };
-}
-
-const SQL_EDITOR_DB_VARS = ['DIRECT_URL', 'DATABASE_URL_NON_POOLING', ...DB_VARS];
-
-function getPostgresUrl(appPath) {
-  const envVars = {};
-  for (const file of ENV_FILES) {
-    Object.assign(envVars, parseEnvFile(path.join(appPath, file)));
-  }
-  for (const varName of SQL_EDITOR_DB_VARS) {
-    const val = envVars[varName];
-    if (val && parseConnectionString(val)?.type === 'PostgreSQL') return val;
-  }
-  return null;
-}
-
-
-async function loadApps() {
-  apps = await db.getApps();
-}
 
 function broadcast(data) {
   const msg = JSON.stringify(data);
@@ -246,254 +67,200 @@ function broadcast(data) {
   });
 }
 
-
-function getState(id) {
-  return procState[id] || { status: 'stopped', pid: null, startTime: null, errorCount: 0, errors: [] };
+async function loadApps() {
+  apps = await db.getApps();
 }
 
-function setState(id, patch) {
-  procState[id] = { ...getState(id), ...patch };
+function findApp(id) {
+  return apps.find(a => a.id === id);
 }
 
-function isErrorLine(line) {
-  if (IGNORE_PATTERNS.some(p => p.test(line))) return false;
-  return ERROR_PATTERNS.some(p => p.test(line));
+function resolveServiceCwd(appData, service) {
+  return resolveCwdInside(appData.path, service.cwd) || path.resolve(appData.path);
 }
 
-function pushError(id, line) {
-  const st = getState(id);
-  const error = { ts: new Date().toISOString(), line: line.trim() };
-  const errors = [...(st.errors || []), error].slice(-100);
-  setState(id, { errorCount: (st.errorCount || 0) + 1, errors });
-  broadcast({ type: 'error', id, error });
+function makeRunnerCtx() {
+  return {
+    platform: process.platform,
+    env: process.env,
+    execPath: process.execPath,
+    resolveCwd: resolveServiceCwd,
+    // Entorno del hijo: process.env sin las claves del .env de Satellite + .env del servicio + extra.
+    buildEnv: (appData, service, extra = {}) => buildChildEnv({
+      baseEnv: process.env,
+      satelliteKeys: SATELLITE_ENV_KEYS,
+      dir: resolveServiceCwd(appData, service),
+      extra: { PORT: String(service.port), ...extra },
+    }),
+  };
 }
 
-function clearPoll(key) {
-  if (polls[key]) { clearInterval(polls[key]); delete polls[key]; }
+const serviceKey = (appId, role) => `${appId}.${role}`;
+
+function unitsOf(appData) {
+  return sortForStart(appData.services).map(service => ({ key: serviceKey(appData.id, service.role), service }));
 }
 
-function startHealthPoll(id, port) {
-  clearPoll(id);
-  let attempts = 0;
-  const MAX = 80;
-
-  polls[id] = setInterval(() => {
-    attempts++;
-    const st = getState(id);
-    if (st.status === 'stopped' || st.status === 'error') { clearPoll(id); return; }
-    if (attempts > MAX) { clearPoll(id); return; }
-
-    const socket = new net.Socket();
-    socket.setTimeout(2000);
-    socket.on('connect', () => {
-      socket.destroy();
-      const current = getState(id);
-      if (current.status === 'starting') {
-        setState(id, { status: 'running' });
-        broadcast({ type: 'status', id, status: 'running' });
-        clearPoll(id);
-      }
-    });
-    socket.on('error', () => socket.destroy());
-    socket.on('timeout', () => socket.destroy());
-    try { socket.connect(port, '127.0.0.1'); } catch { }
-  }, 5000);
+function serviceState(appData, service) {
+  return lifecycle.getState(serviceKey(appData.id, service.role));
 }
 
-async function adoptRunning(appData) {
-  let pid = loadPid(appData.id);
-  if (!pid || !isProcessAlive(pid)) pid = await getPidFromPort(appData.port);
-
-  if (pid) {
-    if (!childProcs[appData.id]) childProcs[appData.id] = { pid };
-    savePid(appData.id, pid);
-  }
-  const st = getState(appData.id);
-  setState(appData.id, { status: 'running', pid: pid || null, startTime: st.startTime || null });
-  missedChecks[appData.id] = 0;
-  broadcast({ type: 'status', id: appData.id, status: 'running' });
-  return pid;
+function appState(appData) {
+  const states = appData.services.map(s => serviceState(appData, s));
+  const running = states.filter(s => s.status === 'running' && s.startTime).map(s => s.startTime);
+  return {
+    status: aggregateStatus(states.map(s => s.status)),
+    errorCount: states.reduce((n, s) => n + (s.errorCount || 0), 0),
+    startTime: running.length ? Math.min(...running) : null,
+  };
 }
+
+function serviceNotices(appData, service) {
+  try {
+    const runner = getRunner(service.kind);
+    return runner.notices ? runner.notices(service, appData, makeRunnerCtx()) : [];
+  } catch { return []; }
+}
+
+function publicApp(appData) {
+  const services = appData.services.map(s => {
+    const { errors, ...state } = serviceState(appData, s);
+    return { ...s, label: RUNNERS[s.kind]?.label || s.kind, notices: serviceNotices(appData, s), state };
+  });
+  const web = appData.services.find(s => s.role === 'web') || appData.services[0];
+  // El editor SQL usa la primera BD PostgreSQL (api primero), igual que resolveSqlTarget.
+  const pg = sortForStart(appData.services).find(s => s.database?.type === 'PostgreSQL');
+  return {
+    id: appData.id,
+    name: appData.name,
+    path: appData.path,
+    stack: appData.stack,
+    services,
+    state: appState(appData),
+    // Compatibilidad con clientes anteriores (servicio principal).
+    port: web?.port ?? null,
+    packageManager: web?.packageManager ?? null,
+    database: (pg || web)?.database ?? null,
+  };
+}
+
+function publicApps() {
+  return apps.map(publicApp);
+}
+
+const lastAppStatus = {};
+function emitAppStatus(appData) {
+  const status = appState(appData).status;
+  if (lastAppStatus[appData.id] === status) return;
+  lastAppStatus[appData.id] = status;
+  broadcast({ type: 'app_status', id: appData.id, status });
+}
+
+const lifecycle = createLifecycle({
+  pidsDir: PIDS_DIR,
+  unitsOf,
+  getRunner,
+  createGrouper,
+  makeCtx: makeRunnerCtx,
+  hooks: {
+    onStatus: (appData, service, status) => {
+      broadcast({ type: 'status', id: appData.id, service: service.role, status });
+      emitAppStatus(appData);
+    },
+    onError: (appData, service, error) => broadcast({ type: 'error', id: appData.id, service: service.role, error }),
+  },
+});
 
 async function reconcileAll() {
   for (const appData of apps) {
-    const { id } = appData;
-    if (busy.has(id)) continue;
-    const st = getState(id);
-    if (st.status === 'starting') continue;
-
-    const inUse = await isPortInUse(appData.port);
-    if (inUse && st.status !== 'running') {
-      const pid = await adoptRunning(appData);
-      console.log(`    ↩  ${appData.name} detectada en el puerto ${appData.port} (PID ${pid || 'desconocido'})`);
-    } else if (!inUse && st.status === 'running') {
-      missedChecks[id] = (missedChecks[id] || 0) + 1;
-      if (missedChecks[id] >= 2 && !childProcs[id]?.kill) {
-        missedChecks[id] = 0;
-        delete childProcs[id];
-        clearPid(id);
-        setState(id, { status: 'stopped', pid: null });
-        broadcast({ type: 'status', id, status: 'stopped' });
+    for (const unit of unitsOf(appData)) {
+      const r = await lifecycle.reconcileUnit(appData, unit);
+      if (r?.adopted) {
+        console.log(`    ↩  ${appData.name} [${unit.service.role}] detectada en el puerto ${unit.service.port} (PID ${r.pid || 'desconocido'})`);
       }
-    } else {
-      missedChecks[id] = 0;
     }
   }
 }
 
-function waitForPortFree(port, timeoutMs) {
-  return new Promise((resolve) => {
-    const started = Date.now();
-    const tick = async () => {
-      if (!(await isPortInUse(port))) return resolve(true);
-      if (Date.now() - started > timeoutMs) return resolve(false);
-      setTimeout(tick, 500);
-    };
-    tick();
-  });
+/** Unidades a operar: todas o solo la del rol pedido. Devuelve { units } o { error }. */
+function selectUnits(appData, role) {
+  const units = unitsOf(appData);
+  if (role === undefined || role === null || role === '') return { units };
+  const unit = units.find(u => u.service.role === role);
+  if (!unit) return { error: `La app no tiene el servicio "${role}" (servicios: ${units.map(u => u.service.role).join(', ')})` };
+  return { units: [unit] };
 }
 
-function killTree(pid) {
-  return new Promise((resolve) => {
-    treeKill(pid, 'SIGTERM', (err) => {
-      if (!err) return resolve();
-      treeKill(pid, 'SIGKILL', () => resolve());
-    });
-  });
-}
-
-
-async function startApp(id) {
-  const appData = apps.find(a => a.id === id);
-  if (!appData) return { success: false, message: 'App no encontrada' };
-
-  const st = getState(id);
-  if (st.status === 'running' || st.status === 'starting') {
-    return { success: false, message: 'La app ya está corriendo' };
-  }
-
-  if (await isPortInUse(appData.port)) {
-    const pid = await adoptRunning(appData);
-    return {
-      success: true,
-      adopted: true,
-      message: `Ya había un proceso escuchando en el puerto ${appData.port} (PID ${pid || 'desconocido'}). Se marcó como corriendo; detenla para reiniciarla.`,
-    };
-  }
-
-  const cmd = appData.packageManager === 'pnpm' ? 'pnpm' : 'npm';
-
-  setState(id, { status: 'starting', startTime: Date.now(), errorCount: 0, errors: [] });
-  broadcast({ type: 'status', id, status: 'starting' });
-
-  const childEnv = { ...process.env };
-  for (const file of ENV_FILES) {
-    const full = path.join(appData.path, file);
-    const appVars = parseEnvFile(full);
-    Object.assign(childEnv, appVars);
-  }
-
-  let proc;
-  try {
-    proc = spawn(cmd, ['run', 'serve'], {
-      cwd: appData.path,
-      env: childEnv,
-      shell: true,
-      windowsHide: true,
-    });
-  } catch (err) {
-    setState(id, { status: 'error', pid: null });
-    broadcast({ type: 'status', id, status: 'error' });
-    pushError(id, err.message);
-    return { success: false, message: err.message };
-  }
-
-  childProcs[id] = proc;
-  setState(id, { pid: proc.pid });
-  savePid(id, proc.pid);
-
-  const handleOutput = (data) => {
-    const lines = data.toString().split('\n');
-    lines.forEach(line => {
-      if (!line.trim()) return;
-      if (/Ready in|ready - started|started server on/i.test(line)) {
-        const current = getState(id);
-        if (current.status === 'starting') {
-          setState(id, { status: 'running' });
-          broadcast({ type: 'status', id, status: 'running' });
-          clearPoll(id);
-        }
-      }
-      if (isErrorLine(line)) pushError(id, line);
-    });
+function combineResults(results) {
+  const entries = Object.entries(results);
+  const failed = entries.filter(([, r]) => !r.success);
+  const msgs = entries.filter(([, r]) => r.message).map(([role, r]) => `${role}: ${r.message}`);
+  return {
+    success: failed.length === 0,
+    results,
+    adopted: entries.some(([, r]) => r.adopted) || undefined,
+    message: msgs.length ? msgs.join(' | ') : undefined,
   };
-
-  proc.stdout.on('data', handleOutput);
-  proc.stderr.on('data', handleOutput);
-
-  proc.on('close', (code) => {
-    if (childProcs[id] !== proc) return; 
-    clearPid(id);
-    const current = getState(id);
-    if (current.status !== 'stopped') {
-      const newStatus = (code === 0 || code === null) ? 'stopped' : 'error';
-      setState(id, { status: newStatus, pid: null });
-      broadcast({ type: 'status', id, status: newStatus });
-      if (newStatus === 'error') {
-        pushError(id, `Proceso terminó inesperadamente (código ${code})`);
-      }
-    }
-    delete childProcs[id];
-    clearPoll(id);
-  });
-
-  proc.on('error', (err) => {
-    if (childProcs[id] !== proc) return;
-    setState(id, { status: 'error', pid: null });
-    broadcast({ type: 'status', id, status: 'error' });
-    pushError(id, err.message);
-    delete childProcs[id];
-    clearPoll(id);
-  });
-
-  startHealthPoll(id, appData.port);
-  return { success: true };
 }
 
-async function stopApp(id) {
-  const appData = apps.find(a => a.id === id);
-  if (!appData) return { success: false, message: 'App no encontrada' };
+// Arranca api y luego web. Si api falla, web se arranca igual; el estado lo refleja.
+async function startApp(id, role) {
+  const appData = findApp(id);
+  if (!appData) return { success: false, status: 404, message: 'App no encontrada' };
+  const sel = selectUnits(appData, role);
+  if (sel.error) return { success: false, message: sel.error };
 
-  busy.add(id);
-  try {
-    clearPoll(id);
+  const pending = sel.units.filter(u => !['running', 'starting'].includes(lifecycle.getState(u.key).status));
+  if (!pending.length) {
+    return { success: false, message: role ? `El servicio ${role} ya está corriendo` : 'La app ya está corriendo' };
+  }
+  const results = {};
+  for (const unit of pending) results[unit.service.role] = await lifecycle.startUnit(appData, unit);
+  return combineResults(results);
+}
 
-    const proc = childProcs[id];
-    delete childProcs[id];
-    if (proc && proc.pid) await killTree(proc.pid);
+async function stopApp(id, role) {
+  const appData = findApp(id);
+  if (!appData) return { success: false, status: 404, message: 'App no encontrada' };
+  const sel = selectUnits(appData, role);
+  if (sel.error) return { success: false, message: sel.error };
+  const results = {};
+  for (const unit of [...sel.units].reverse()) results[unit.service.role] = await lifecycle.stopUnit(appData, unit);
+  return combineResults(results);
+}
 
-    for (let i = 0; i < 3 && await isPortInUse(appData.port); i++) {
-      const pid = await getPidFromPort(appData.port);
-      if (pid) await killTree(pid);
-      if (await waitForPortFree(appData.port, 4000)) break;
+async function restartApp(id, role) {
+  const stopped = await stopApp(id, role);
+  if (!stopped.success) return stopped;
+  await new Promise(r => setTimeout(r, RESTART_DELAY_MS));
+  return startApp(id, role);
+}
+
+function detectServiceDb(appData, service) {
+  return detectServiceDatabase(resolveServiceCwd(appData, service), service.kind);
+}
+
+async function refreshDatabases(appData) {
+  const out = {};
+  for (const service of appData.services) {
+    const database = detectServiceDb(appData, service);
+    out[service.role] = database;
+    if (database.type !== service.database?.type || database.name !== service.database?.name) {
+      service.database = database;
+      await db.updateServiceDB(appData.id, service.role, database.type, database.name);
     }
-    clearPid(id);
+    broadcast({ type: 'db_update', id: appData.id, service: service.role, database });
+  }
+  return out;
+}
 
-    if (await isPortInUse(appData.port)) {
-      const pid = await getPidFromPort(appData.port);
-      setState(id, { status: 'running', pid: pid || null });
-      broadcast({ type: 'status', id, status: 'running' });
-      return {
-        success: false,
-        message: `No se pudo liberar el puerto ${appData.port} (PID ${pid || 'desconocido'}). Puede requerir permisos de administrador.`,
-      };
-    }
-
-    setState(id, { status: 'stopped', pid: null });
-    broadcast({ type: 'status', id, status: 'stopped' });
-    return { success: true };
-  } finally {
-    busy.delete(id);
+// Los PID de antes de los servicios se guardaban como <id>.pid: pasan a <id>.web.pid.
+function migratePidFiles() {
+  for (const appData of apps) {
+    const oldFile = path.join(PIDS_DIR, `${appData.id}.pid`);
+    const web = appData.services.find(s => s.role === 'web');
+    if (!web || !fs.existsSync(oldFile)) continue;
+    try { fs.renameSync(oldFile, path.join(PIDS_DIR, `${serviceKey(appData.id, 'web')}.pid`)); } catch { }
   }
 }
 
@@ -545,163 +312,300 @@ app.get('/api/auth/me', (req, res) => {
 
 
 app.get('/api/apps', requireAuth, (req, res) => {
-  res.json(apps.map(a => ({ ...a, state: getState(a.id) })));
+  res.json(publicApps());
+});
+
+function broadcastApps() {
+  broadcast({ type: 'apps', apps: publicApps() });
+}
+
+function slugify(name) {
+  return name.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '').replace(/-+/g, '-').replace(/^-|-$/g, '');
+}
+
+/** Valida puertos contra los servicios de las demás apps. Devuelve mensaje de error o null. */
+async function checkPortsFree(services, excludeAppId) {
+  const used = await db.portsInUse(excludeAppId);
+  const clash = services.find(s => used.has(s.port));
+  return clash ? `El puerto ${clash.port} ya está en uso por otro servicio` : null;
+}
+
+function isUniqueViolation(err) {
+  return err && err.code === '23505';
+}
+
+function withDetectedDatabases(value) {
+  return {
+    ...value,
+    services: value.services.map(s => ({ ...s, database: detectServiceDb(value, s) })),
+  };
+}
+
+// Sugerencia de stack/servicios para el formulario. No ejecuta código del proyecto.
+// Debe ir antes de las rutas /api/apps/:id.
+app.post('/api/apps/detect', requireAuth, async (req, res) => {
+  const root = typeof req.body?.path === 'string' ? req.body.path.trim() : '';
+  if (!root || !path.isAbsolute(root)) {
+    return res.status(400).json({ success: false, message: 'Indica una ruta absoluta' });
+  }
+  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+    return res.status(400).json({ success: false, message: `La ruta no existe o no es una carpeta: ${root}` });
+  }
+  const result = detectProject(root);
+  const used = await db.portsInUse();
+  const reserved = [SATELLITE_PORT, Number(PORT)];
+  for (const svc of result.services) {
+    // Siguiente puerto libre: no registrado y sin nadie escuchando.
+    for (;;) {
+      const [port] = suggestPorts(1, used, { reserved });
+      used.add(port);
+      if (!(await isPortInUse(port))) { svc.port = port; break; }
+    }
+  }
+  res.json({ success: true, ...result });
 });
 
 app.post('/api/apps', requireAuth, async (req, res) => {
-  const { name, path: appPath, port, packageManager } = req.body;
-  if (!name || !appPath || !port || !packageManager) {
-    return res.status(400).json({ success: false, message: 'Faltan campos requeridos' });
-  }
-  const id = name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
-  const portNum = parseInt(port);
+  const v = validateAppInput(req.body, { satellitePort: Number(PORT) });
+  if (!v.ok) return res.status(400).json({ success: false, message: v.message });
 
+  const id = slugify(v.value.name);
+  if (!id) return res.status(400).json({ success: false, message: 'El nombre debe contener letras o números' });
   if (await db.idExists(id)) {
     return res.status(400).json({ success: false, message: 'Ya existe una app con ese nombre' });
   }
-  if (await db.portExists(portNum)) {
-    return res.status(400).json({ success: false, message: `El puerto ${portNum} ya está en uso` });
+  const portErr = await checkPortsFree(v.value.services);
+  if (portErr) return res.status(400).json({ success: false, message: portErr });
+
+  const newApp = { id, ...withDetectedDatabases(v.value) };
+  try {
+    await db.createApp(newApp);
+  } catch (err) {
+    if (isUniqueViolation(err)) return res.status(400).json({ success: false, message: 'El nombre o alguno de los puertos ya está en uso' });
+    throw err;
   }
-
-
-  const database = detectDatabase(appPath);
-
-  const newApp = { id, name, path: appPath, port: portNum, packageManager, database };
-  await db.upsertApp(newApp);
-  apps.push(newApp);
-  broadcast({ type: 'apps', apps: apps.map(a => ({ ...a, state: getState(a.id) })) });
-  res.json({ success: true, app: newApp });
+  await loadApps();
+  broadcastApps();
+  res.json({ success: true, app: publicApp(findApp(id)) });
 });
 
 app.put('/api/apps/:id', requireAuth, async (req, res) => {
   const { id } = req.params;
-  const { name, path: appPath, port, packageManager } = req.body;
-  const appData = apps.find(a => a.id === id);
+  const appData = findApp(id);
   if (!appData) return res.status(404).json({ success: false, message: 'App no encontrada' });
 
-  const st = getState(id);
-  if (st.status !== 'stopped') {
+  if (appState(appData).status !== 'stopped') {
     return res.status(400).json({ success: false, message: 'Detén la app antes de editar sus datos' });
   }
 
-  const portNum = port ? parseInt(port) : appData.port;
-  if (portNum !== appData.port && await db.portExists(portNum, id)) {
-    return res.status(400).json({ success: false, message: `El puerto ${portNum} ya está en uso` });
+  const body = req.body || {};
+  const legacy = !body.stack && !body.services && (body.port !== undefined || body.packageManager !== undefined);
+  let services = body.services;
+  let stack = body.stack;
+  if (legacy) {
+    if (appData.stack !== 'nextjs') {
+      return res.status(400).json({ success: false, message: `Esta app es ${appData.stack}: envía stack y services para editarla` });
+    }
+    const web = appData.services.find(s => s.role === 'web');
+    stack = 'nextjs';
+    services = [{ ...web, port: body.port ?? web.port, packageManager: body.packageManager ?? web.packageManager }];
   }
+  const candidate = {
+    name: body.name?.trim() || appData.name,
+    path: body.path?.trim() || appData.path,
+    stack: stack || appData.stack,
+    services: services || appData.services,
+  };
+  const v = validateAppInput(candidate, { satellitePort: Number(PORT) });
+  if (!v.ok) return res.status(400).json({ success: false, message: v.message });
 
-  const updatedName = name?.trim() || appData.name;
-  const updatedPath = appPath?.trim() || appData.path;
-  const updatedPm = packageManager || appData.packageManager;
+  const portErr = await checkPortsFree(v.value.services, id);
+  if (portErr) return res.status(400).json({ success: false, message: portErr });
 
-  const database = detectDatabase(updatedPath);
-
-  await db.updateAppDetails(id, {
-    name: updatedName,
-    path: updatedPath,
-    port: portNum,
-    packageManager: updatedPm
-  });
-  await db.updateAppDB(id, database.type, database.name);
-
-  appData.name = updatedName;
-  appData.path = updatedPath;
-  appData.port = portNum;
-  appData.packageManager = updatedPm;
-  appData.database = database;
-
-  broadcast({ type: 'apps', apps: apps.map(a => ({ ...a, state: getState(a.id) })) });
-  res.json({ success: true, app: appData });
+  const updated = withDetectedDatabases(v.value);
+  try {
+    await db.updateApp(id, updated);
+  } catch (err) {
+    if (isUniqueViolation(err)) return res.status(400).json({ success: false, message: 'Alguno de los puertos ya está en uso' });
+    throw err;
+  }
+  for (const s of appData.services) lifecycle.deleteState(serviceKey(id, s.role));
+  await loadApps();
+  broadcastApps();
+  res.json({ success: true, app: publicApp(findApp(id)) });
 });
 
 app.delete('/api/apps/:id', requireAuth, async (req, res) => {
   const { id } = req.params;
-  const st = getState(id);
-  if (st.status !== 'stopped') {
+  const appData = findApp(id);
+  if (!appData) return res.status(404).json({ success: false, message: 'App no encontrada' });
+  if (appState(appData).status !== 'stopped') {
     return res.status(400).json({ success: false, message: 'Detén la app antes de eliminarla' });
   }
   await db.deleteApp(id);
+  for (const s of appData.services) lifecycle.deleteState(serviceKey(id, s.role));
+  delete lastAppStatus[id];
   apps = apps.filter(a => a.id !== id);
-  delete procState[id];
-  broadcast({ type: 'apps', apps: apps.map(a => ({ ...a, state: getState(a.id) })) });
+  broadcastApps();
   res.json({ success: true });
 });
 
+function sendResult(res, result) {
+  const { status, ...body } = result;
+  res.status(status || (result.success ? 200 : 400)).json(body);
+}
+
 app.post('/api/apps/:id/start', requireAuth, async (req, res) => {
-  const result = await startApp(req.params.id);
-  res.status(result.success ? 200 : 400).json(result);
+  sendResult(res, await startApp(req.params.id, req.query.service));
 });
 
 app.post('/api/apps/:id/stop', requireAuth, async (req, res) => {
-  const result = await stopApp(req.params.id);
-  res.status(result.success ? 200 : 400).json(result);
+  sendResult(res, await stopApp(req.params.id, req.query.service));
 });
 
 app.post('/api/apps/:id/restart', requireAuth, async (req, res) => {
-  const { id } = req.params;
-  const stopped = await stopApp(id);
-  if (!stopped.success) return res.status(400).json(stopped);
-  const result = await startApp(id);
-  res.status(result.success ? 200 : 400).json(result);
+  sendResult(res, await restartApp(req.params.id, req.query.service));
 });
 
-app.post('/api/apps/:id/update', requireAuth, (req, res) => {
+const updating = new Set();
+const STEP_OUTPUT_MAX = 4000;
+
+function gitStep(appData, args, timeoutMs = 15000) {
+  return {
+    label: `git ${args.join(' ')}`,
+    file: 'git',
+    args,
+    cwd: appData.path,
+    env: buildChildEnv({ baseEnv: process.env, satelliteKeys: SATELLITE_ENV_KEYS }),
+    timeoutMs,
+  };
+}
+
+// git pull una vez en apps.path y luego los postUpdateSteps de cada servicio.
+// La app debe estar detenida (igual que antes); no se reinicia sola.
+app.post('/api/apps/:id/update', requireAuth, async (req, res) => {
   const { id } = req.params;
-  const appData = apps.find(a => a.id === id);
+  const appData = findApp(id);
   if (!appData) return res.status(404).json({ success: false, message: 'App no encontrada' });
 
-  const st = getState(id);
-  if (st.status !== 'stopped') {
-    return res.status(403).json({
-      success: false,
-      message: 'La app debe estar detenida para actualizar',
-    });
+  if (appState(appData).status !== 'stopped') {
+    return res.status(403).json({ success: false, message: 'La app debe estar detenida para actualizar' });
   }
+  if (updating.has(id)) {
+    return res.status(409).json({ success: false, message: 'Ya hay una actualización en curso' });
+  }
+  updating.add(id);
+  try {
+    broadcast({ type: 'update', id, status: 'pulling' });
 
-  broadcast({ type: 'update', id, status: 'pulling' });
-
-  exec('git pull origin main', { cwd: appData.path, timeout: 60000 }, async (error, stdout, stderr) => {
-    if (error) {
-      const output = stderr?.trim() || error.message;
+    const before = await runStep(gitStep(appData, ['rev-parse', 'HEAD']));
+    const pull = await runStep(gitStep(appData, ['pull', 'origin', 'main'], 60000));
+    if (!pull.ok) {
+      const output = pull.output || 'git pull falló';
       broadcast({ type: 'update', id, status: 'error', output });
       return res.json({ success: false, output });
     }
-    const output = stdout?.trim() || 'Already up to date.';
+    const pullOutput = pull.output || 'Already up to date.';
 
+    let changedFiles = [];
+    const after = await runStep(gitStep(appData, ['rev-parse', 'HEAD']));
+    if (before.ok && after.ok && before.output !== after.output) {
+      const diff = await runStep(gitStep(appData, ['diff', '--name-only', '--relative', before.output, after.output]));
+      if (diff.ok) changedFiles = diff.output.split(/\r?\n/).map(f => f.trim()).filter(Boolean);
+    }
 
-    const database = detectDatabase(appData.path);
-    appData.database = database;
-    await db.updateAppDB(id, database.type, database.name);
-    broadcast({ type: 'db_update', id, database });
+    const ctx = makeRunnerCtx();
+    const steps = [];
+    for (const { service } of unitsOf(appData)) {
+      const runner = getRunner(service.kind);
+      let serviceSteps;
+      try {
+        serviceSteps = runner.postUpdateSteps(service, appData, ctx, { changedFiles }) || [];
+      } catch (err) {
+        const output = `${pullOutput}\n\n${service.role}: ${err.message}`;
+        broadcast({ type: 'update', id, status: 'error', output, service: service.role });
+        return res.json({ success: false, output });
+      }
+      for (const step of serviceSteps) steps.push({ ...step, service: service.role });
+    }
 
-    broadcast({ type: 'update', id, status: 'success', output });
-    res.json({ success: true, output });
-  });
+    const result = await runSteps(steps, (evt) => {
+      broadcast({
+        type: 'update', id, status: 'step', phase: evt.phase,
+        service: evt.step.service, label: evt.step.label,
+        output: evt.result ? evt.result.output.slice(-STEP_OUTPUT_MAX) : undefined,
+      });
+    });
+
+    await refreshDatabases(appData);
+
+    if (!result.ok) {
+      const output = `${pullOutput}\n\nFalló "${result.failed.label}" (${result.failed.service}):\n${result.result.output.slice(-STEP_OUTPUT_MAX)}`;
+      broadcast({ type: 'update', id, status: 'error', output, service: result.failed.service, step: result.failed.label });
+      return res.json({ success: false, output, failedStep: { service: result.failed.service, label: result.failed.label } });
+    }
+
+    const warnings = result.results
+      .filter(r => !r.result.ok)
+      .map(r => ({ service: r.step.service, label: r.step.label, output: r.result.output.slice(-STEP_OUTPUT_MAX) }));
+    const done = result.results.map(r => `${r.step.service}: ${r.step.label}${r.result.ok ? '' : ' (aviso)'}`);
+    const output = done.length ? `${pullOutput}\n\n${done.join('\n')}` : pullOutput;
+    broadcast({ type: 'update', id, status: 'success', output, warnings });
+    res.json({ success: true, output, warnings, changedFiles });
+  } finally {
+    updating.delete(id);
+  }
 });
 
 app.post('/api/apps/:id/refresh-db', requireAuth, async (req, res) => {
-  const { id } = req.params;
-  const appData = apps.find(a => a.id === id);
+  const appData = findApp(req.params.id);
   if (!appData) return res.status(404).json({ success: false, message: 'App no encontrada' });
-
-  const database = detectDatabase(appData.path);
-  appData.database = database;
-  await db.updateAppDB(id, database.type, database.name);
-  broadcast({ type: 'db_update', id, database });
-  res.json({ success: true, database });
+  const databases = await refreshDatabases(appData);
+  const main = appData.services.find(s => s.role === 'web') || appData.services[0];
+  res.json({ success: true, databases, database: databases[main.role] });
 });
 
 app.get('/api/apps/:id/errors', requireAuth, (req, res) => {
-  res.json({ errors: getState(req.params.id).errors || [] });
+  const appData = findApp(req.params.id);
+  if (!appData) return res.status(404).json({ success: false, message: 'App no encontrada' });
+  const role = req.query.service;
+  if (role && !appData.services.some(s => s.role === role)) {
+    return res.status(400).json({ success: false, message: `La app no tiene el servicio "${role}"` });
+  }
+  const errors = appData.services
+    .filter(s => !role || s.role === role)
+    .flatMap(s => (serviceState(appData, s).errors || []).map(e => ({ ...e, service: s.role })))
+    .sort((a, b) => a.ts.localeCompare(b.ts));
+  res.json({ errors });
+});
+
+app.delete('/api/apps/:id/errors', requireAuth, (req, res) => {
+  const appData = findApp(req.params.id);
+  if (!appData) return res.status(404).json({ success: false, message: 'App no encontrada' });
+  const role = req.query.service;
+  if (role && !appData.services.some(s => s.role === role)) {
+    return res.status(400).json({ success: false, message: `La app no tiene el servicio "${role}"` });
+  }
+  for (const s of appData.services) {
+    if (!role || s.role === role) lifecycle.clearErrors(serviceKey(appData.id, s.role));
+  }
+  res.json({ success: true });
 });
 
 
+// Editor SQL: primera BD PostgreSQL entre los servicios (api primero, luego web).
 function resolveSqlTarget(req, res) {
-  const appData = apps.find(a => a.id === req.params.id);
+  const appData = findApp(req.params.id);
   if (!appData) {
     res.status(404).json({ success: false, message: 'App no encontrada' });
     return null;
   }
-  const url = getPostgresUrl(appData.path);
+  let url = null;
+  for (const { service } of unitsOf(appData)) {
+    url = getPostgresUrl(resolveServiceCwd(appData, service));
+    if (url) break;
+  }
   if (!url) {
     res.status(400).json({
       success: false,
@@ -849,7 +753,7 @@ app.get('*', (req, res) => {
 wss.on('connection', (ws) => {
   ws.send(JSON.stringify({
     type: 'init',
-    apps: apps.map(a => ({ ...a, state: getState(a.id) })),
+    apps: publicApps(),
   }));
 });
 
@@ -865,13 +769,8 @@ async function bootstrap() {
     console.log(`  ${apps.length} app(s) cargadas.`);
 
 
-    for (const appData of apps) {
-      const database = detectDatabase(appData.path);
-      if (database.type !== appData.database?.type || database.name !== appData.database?.name) {
-        appData.database = database;
-        await db.updateAppDB(appData.id, database.type, database.name);
-      }
-    }
+    for (const appData of apps) await refreshDatabases(appData);
+    migratePidFiles();
 
 
     console.log('  Verificando apps en ejecución...');

@@ -1,0 +1,6 @@
+{
+  "name": "fixture-frontend",
+  "private": true,
+  "dependencies": { "next": "15.0.0", "react": "19.0.0" },
+  "scripts": { "build": "next build", "serve": "next start" }
+}

@@ -17,6 +17,43 @@ async function query(text, params) {
 }
 
 
+// Migración idempotente a apps con servicios. Se puede correr varias veces.
+async function migrateServices() {
+  await transaction(async (client) => {
+    await client.query('SELECT pg_advisory_xact_lock(4570001)');
+    await client.query(`ALTER TABLE apps ADD COLUMN IF NOT EXISTS stack TEXT NOT NULL DEFAULT 'nextjs'`);
+    // apps.port / package_manager ya no son la fuente de verdad (una app Django no tiene puerto web).
+    await client.query('ALTER TABLE apps ALTER COLUMN port DROP NOT NULL');
+    await client.query('ALTER TABLE apps DROP CONSTRAINT IF EXISTS apps_port_key');
+    await client.query('ALTER TABLE apps ALTER COLUMN package_manager DROP NOT NULL');
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS app_services (
+        id              SERIAL PRIMARY KEY,
+        app_id          TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+        role            TEXT NOT NULL CHECK (role IN ('web','api')),
+        kind            TEXT NOT NULL CHECK (kind IN ('nextjs','fastapi','flask','django')),
+        cwd             TEXT NOT NULL DEFAULT '.',
+        port            INTEGER NOT NULL UNIQUE,
+        package_manager TEXT,
+        python_path     TEXT,
+        entry           TEXT,
+        db_type         TEXT,
+        db_name         TEXT,
+        UNIQUE (app_id, role)
+      )
+    `);
+    // Cada app vieja (sin servicios) pasa a un servicio web Next.js con su puerto y gestor actuales.
+    await client.query(`
+      INSERT INTO app_services (app_id, role, kind, cwd, port, package_manager, db_type, db_name)
+      SELECT a.id, 'web', 'nextjs', '.', a.port, COALESCE(a.package_manager, 'npm'), a.db_type, a.db_name
+      FROM apps a
+      WHERE a.port IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM app_services s WHERE s.app_id = a.id)
+      ON CONFLICT DO NOTHING
+    `);
+  });
+}
+
 async function initDB() {
 
   await query(`
@@ -24,13 +61,15 @@ async function initDB() {
       id            TEXT PRIMARY KEY,
       name          TEXT NOT NULL,
       path          TEXT NOT NULL,
-      port          INTEGER NOT NULL UNIQUE,
-      package_manager TEXT NOT NULL DEFAULT 'npm',
+      port          INTEGER,
+      package_manager TEXT DEFAULT 'npm',
       db_type       TEXT,
       db_name       TEXT,
       created_at    TIMESTAMPTZ DEFAULT NOW()
     )
   `);
+
+  await migrateServices();
 
   await query(`
     CREATE TABLE IF NOT EXISTS users (
@@ -64,76 +103,105 @@ async function initDB() {
 
 
 
+// ── Apps y servicios ──
+// Una app tiene 1 o 2 servicios (web / api). apps.port y apps.package_manager quedan solo por
+// compatibilidad: la fuente de verdad es app_services.
+
+const SERVICE_COLS = `id, app_id AS "appId", role, kind, cwd, port, package_manager AS "packageManager",
+  python_path AS "pythonPath", entry, db_type AS "dbType", db_name AS "dbName"`;
+
+function rowToService(row) {
+  return {
+    id: row.id,
+    role: row.role,
+    kind: row.kind,
+    cwd: row.cwd,
+    port: row.port,
+    packageManager: row.packageManager || null,
+    pythonPath: row.pythonPath || null,
+    entry: row.entry || null,
+    database: { type: row.dbType ?? null, name: row.dbName ?? null },
+  };
+}
+
 async function getApps() {
-  const res = await query(`
-    SELECT id, name, path, port, package_manager AS "packageManager",
-           db_type AS "dbType", db_name AS "dbName"
-    FROM apps ORDER BY created_at ASC
-  `);
-  return res.rows.map(rowToApp);
+  const appsRes = await query(`SELECT id, name, path, stack FROM apps ORDER BY created_at ASC, id ASC`);
+  const svcRes = await query(`SELECT ${SERVICE_COLS} FROM app_services ORDER BY app_id, role DESC`);
+  const byApp = new Map();
+  for (const row of svcRes.rows) {
+    if (!byApp.has(row.appId)) byApp.set(row.appId, []);
+    byApp.get(row.appId).push(rowToService(row));
+  }
+  return appsRes.rows.map(a => ({
+    id: a.id, name: a.name, path: a.path, stack: a.stack,
+    services: byApp.get(a.id) || [],
+  }));
 }
 
-async function upsertApp(app) {
-  await query(`
-    INSERT INTO apps (id, name, path, port, package_manager, db_type, db_name)
-    VALUES ($1, $2, $3, $4, $5, $6, $7)
-    ON CONFLICT (id) DO UPDATE SET
-      name            = EXCLUDED.name,
-      path            = EXCLUDED.path,
-      port            = EXCLUDED.port,
-      package_manager = EXCLUDED.package_manager,
-      db_type         = EXCLUDED.db_type,
-      db_name         = EXCLUDED.db_name
-  `, [app.id, app.name, app.path, app.port, app.packageManager,
-  app.database?.type ?? null, app.database?.name ?? null]);
+async function insertServices(client, appId, services) {
+  for (const s of services) {
+    await client.query(`
+      INSERT INTO app_services (app_id, role, kind, cwd, port, package_manager, python_path, entry, db_type, db_name)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+    `, [appId, s.role, s.kind, s.cwd || '.', s.port, s.packageManager || null, s.pythonPath || null,
+      s.entry || null, s.database?.type ?? null, s.database?.name ?? null]);
+  }
 }
 
-async function updateAppDetails(id, { name, path, port, packageManager }) {
-  await query(`
-    UPDATE apps
-    SET name = COALESCE($1, name),
-        path = COALESCE($2, path),
-        port = COALESCE($3, port),
-        package_manager = COALESCE($4, package_manager)
-    WHERE id = $5
-  `, [name, path, port, packageManager, id]);
+async function transaction(fn) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const r = await fn(client);
+    await client.query('COMMIT');
+    return r;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => { });
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
-async function updateAppDB(id, dbType, dbName) {
-  await query(
-    'UPDATE apps SET db_type = $1, db_name = $2 WHERE id = $3',
-    [dbType, dbName, id]
-  );
+/** Crea app + servicios en una transacción. */
+async function createApp(app) {
+  await transaction(async (client) => {
+    await client.query(
+      'INSERT INTO apps (id, name, path, stack) VALUES ($1, $2, $3, $4)',
+      [app.id, app.name, app.path, app.stack],
+    );
+    await insertServices(client, app.id, app.services);
+  });
+}
+
+/** Reemplaza metadata y servicios de una app en una transacción. */
+async function updateApp(id, app) {
+  await transaction(async (client) => {
+    await client.query('UPDATE apps SET name = $1, path = $2, stack = $3 WHERE id = $4',
+      [app.name, app.path, app.stack, id]);
+    await client.query('DELETE FROM app_services WHERE app_id = $1', [id]);
+    await insertServices(client, id, app.services);
+  });
+}
+
+async function updateServiceDB(appId, role, dbType, dbName) {
+  await query('UPDATE app_services SET db_type = $1, db_name = $2 WHERE app_id = $3 AND role = $4',
+    [dbType, dbName, appId, role]);
 }
 
 async function deleteApp(id) {
   await query('DELETE FROM apps WHERE id = $1', [id]);
 }
 
-async function portExists(port, excludeId = null) {
-  const res = excludeId
-    ? await query('SELECT 1 FROM apps WHERE port = $1 AND id != $2', [port, excludeId])
-    : await query('SELECT 1 FROM apps WHERE port = $1', [port]);
-  return res.rows.length > 0;
+/** Puertos ocupados por servicios de otras apps. */
+async function portsInUse(excludeAppId = null) {
+  const res = await query('SELECT port FROM app_services WHERE ($1::text IS NULL OR app_id <> $1)', [excludeAppId]);
+  return new Set(res.rows.map(r => r.port));
 }
 
 async function idExists(id) {
   const res = await query('SELECT 1 FROM apps WHERE id = $1', [id]);
   return res.rows.length > 0;
-}
-
-function rowToApp(row) {
-  return {
-    id: row.id,
-    name: row.name,
-    path: row.path,
-    port: row.port,
-    packageManager: row.packageManager,
-    database: {
-      type: row.dbType || 'Unknown',
-      name: row.dbName || 'No detectada',
-    },
-  };
 }
 
 
@@ -211,11 +279,12 @@ module.exports = {
   createUser,
   setPasswordHash,
   getApps,
-  upsertApp,
-  updateAppDetails,
-  updateAppDB,
+  migrateServices,
+  createApp,
+  updateApp,
+  updateServiceDB,
   deleteApp,
-  portExists,
+  portsInUse,
   idExists,
   getUserByEmail,
   verifyPassword,

@@ -1,0 +1,6 @@
+{
+  "name": "fixture-web",
+  "private": true,
+  "dependencies": { "next": "15.0.0" },
+  "scripts": { "build": "next build", "start": "next start" }
+}

@@ -1,12 +1,13 @@
 # Satellite — Control Center & Process Manager
 
-**Satellite** es un panel de control centralizado y gestor de procesos diseñado para administrar el ecosistema de aplicaciones (Next.js / Node.js) de **Safe Demo**. Permite iniciar, detener, reiniciar, actualizar vía Git y monitorear en tiempo real el estado, puertos, errores, uptime y bases de datos de cada servicio administrado.
+**Satellite** es un panel de control centralizado y gestor de procesos diseñado para administrar el ecosistema de aplicaciones de **Safe Demo**: Next.js, Next.js con backend FastAPI o Flask, y Django. Cada app tiene uno o dos servicios (`web` / `api`), cada uno con su propio proceso, puerto, estado, health check, errores y base de datos. Permite iniciar, detener, reiniciar (la app completa o un servicio), actualizar vía Git y monitorear todo en tiempo real.
 
 ---
 
 ## 📑 Tabla de Contenidos
 
 1. [Arquitectura del Sistema](#-arquitectura-del-sistema)
+   - [Stacks Soportados](#stacks-soportados)
 2. [Guía de Diseño & Tokens Visuales (Light Theme)](#-guía-de-diseño--tokens-visuales)
 3. [Base de Datos & Esquema](#-base-de-datos--esquema)
 4. [Mecanismo de Detección de Bases de Datos](#-mecanismo-de-detección-de-bases-de-datos)
@@ -40,13 +41,36 @@
                     │                                            │
           ┌─────────▼──────────┐                       ┌─────────▼──────────┐
           │  PostgreSQL        │                       │   Managed Apps     │
-          │  Database:         │                       │                    │
-          │  `satellite`       │                       │  Next.js Apps      │
-          │                    │                       │  Ports: 4551–4561  │
-          │  - apps            │                       │  Own .env & DBs    │
+          │  Database:         │                       │  web: Next.js      │
+          │  `satellite`       │                       │  api: FastAPI /    │
+          │                    │                       │       Flask/Django │
+          │  - apps            │                       │  Ports: 4551–4561  │
+          │  - app_services    │                       │  Own .env & DBs    │
           │  - users           │                       │  (Postgres, SQLite)│
           └────────────────────┘                       └────────────────────┘
 ```
+
+### Stacks Soportados
+
+| `stack` | Servicios que se levantan |
+|---|---|
+| `nextjs` | `web`: Next.js (npm o pnpm) |
+| `nextjs+fastapi` | `web`: Next.js + `api`: FastAPI (uvicorn) |
+| `nextjs+flask` | `web`: Next.js + `api`: Flask (waitress) |
+| `django` | `api`: Django (waitress), sin Next.js |
+
+Cualquier otra combinación se rechaza con `400` y un mensaje claro. El registro vive en `lib/stacks.js` (qué roles y tipos lleva cada stack) y `lib/runners/` (cómo se lanza cada tipo de servicio). Agregar un stack nuevo — por ejemplo FastAPI solo — es agregar una entrada en `STACKS` (y en el selector del formulario); el ciclo de vida (`lib/lifecycle.js`) no cambia.
+
+| Módulo | Responsabilidad |
+|---|---|
+| `lib/stacks.js` | Registro de stacks, validación de `{ name, path, stack, services }`, estado agregado |
+| `lib/runners/{nextjs,fastapi,flask,django}.js` | `buildCommand`, `preflight`, `readyPatterns`, `classifyLine`, `postUpdateSteps`, `notices` |
+| `lib/runners/resolve-bin.js` | Resolución de `npm` / `pnpm` sin shell (`pnpm.exe`, shims `.cmd`, corepack) |
+| `lib/lifecycle.js` | Arranque, paro (`tree-kill`), health check TCP, reconciliación, adopción y PIDs por servicio |
+| `lib/log-classifier.js` | Clasificación de logs por contenido y agrupación de tracebacks |
+| `lib/env.js` | Lectura de `.env` y entorno de los procesos hijos |
+| `lib/detect-db.js` / `lib/detect-project.js` | Detección de BD por servicio y autodetección de stack |
+| `lib/steps.js` | Pasos de actualización (git, pip, migrate) sin shell, con timeout |
 
 > **Persistencia:** PostgreSQL (`satellite`) es la única fuente de verdad para las aplicaciones registradas y los usuarios de Satellite. `apps.json` se mantiene únicamente como referencia histórica / backup opcional.
 
@@ -95,13 +119,45 @@ CREATE TABLE IF NOT EXISTS apps (
   id              TEXT PRIMARY KEY,                  -- Slug único (ej. "gestion-comedor")
   name            TEXT NOT NULL,                     -- Nombre legible (ej. "Gestión de Comedor")
   path            TEXT NOT NULL,                     -- Ruta absoluta local al proyecto
-  port            INTEGER NOT NULL UNIQUE,           -- Puerto HTTP asignado
-  package_manager TEXT NOT NULL DEFAULT 'npm',       -- "npm" | "pnpm"
-  db_type         TEXT,                              -- Motor detectado (ej. "PostgreSQL", "SQLite")
-  db_name         TEXT,                              -- Nombre de BD detectado (ej. "gestion_comedor")
-  created_at      TIMESTAMPTZ DEFAULT NOW()          -- Fecha de registro
+  stack           TEXT NOT NULL DEFAULT 'nextjs',    -- 'nextjs' | 'nextjs+fastapi' | 'nextjs+flask' | 'django'
+  port            INTEGER,                           -- Solo compatibilidad: ya no se lee
+  package_manager TEXT DEFAULT 'npm',                -- Solo compatibilidad: ya no se lee
+  db_type         TEXT,                              -- Solo compatibilidad: ver app_services
+  db_name         TEXT,                              -- Solo compatibilidad: ver app_services
+  created_at      TIMESTAMPTZ DEFAULT NOW()
 );
 ```
+
+### Tabla: `app_services`
+
+Una app tiene 1 o 2 servicios. Es la fuente de verdad de puertos, gestor de paquetes y BD detectada.
+
+```sql
+CREATE TABLE IF NOT EXISTS app_services (
+  id              SERIAL PRIMARY KEY,
+  app_id          TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+  role            TEXT NOT NULL CHECK (role IN ('web','api')),
+  kind            TEXT NOT NULL CHECK (kind IN ('nextjs','fastapi','flask','django')),
+  cwd             TEXT NOT NULL DEFAULT '.',      -- relativo a apps.path (ej. 'frontend', 'backend', '.')
+  port            INTEGER NOT NULL UNIQUE,         -- único entre TODOS los servicios
+  package_manager TEXT,                            -- 'npm' | 'pnpm' (solo nextjs)
+  python_path     TEXT,                            -- python.exe del venv (solo python); null = autodetectar
+  entry           TEXT,                            -- 'main:app', 'app:create_app()', 'miproyecto.wsgi:application'
+  db_type         TEXT,
+  db_name         TEXT,
+  UNIQUE (app_id, role)
+);
+```
+
+### Migración
+
+`db.initDB()` aplica la migración de forma idempotente (se puede correr varias veces) dentro de una transacción con advisory lock:
+
+1. `ALTER TABLE apps ADD COLUMN IF NOT EXISTS stack ...`; `apps.port` pierde `NOT NULL` y `UNIQUE` (una app Django no tiene puerto web).
+2. `CREATE TABLE IF NOT EXISTS app_services ...`.
+3. Cada app sin servicios pasa a un servicio `role='web'`, `kind='nextjs'`, `cwd='.'` con su `port`, `package_manager`, `db_type` y `db_name` actuales.
+
+Los PID guardados como `.satellite-pids/<id>.pid` se renombran a `<id>.web.pid` al arrancar.
 
 ### Tabla: `users`
 
@@ -120,7 +176,7 @@ CREATE TABLE IF NOT EXISTS users (
 
 ## 🔍 Mecanismo de Detección de Bases de Datos
 
-Satellite analiza automáticamente el entorno de cada aplicación registrada sin ejecutar su código ni comprometer secretos:
+Satellite analiza el entorno de **cada servicio** (sobre los `.env` de su `cwd`) sin ejecutar su código ni comprometer secretos.
 
 ### Archivos Inspeccionados (en orden de precedencia)
 1. `.env`
@@ -131,13 +187,17 @@ Satellite analiza automáticamente el entorno de cada aplicación registrada sin
 ### Variables de Conexión Reconocidas
 `DATABASE_URL`, `DIRECT_URL`, `POSTGRES_URL`, `POSTGRES_PRISMA_URL`, `DATABASE_URL_NON_POOLING`, `MYSQL_URL`, `MONGODB_URI`, `MONGO_URI`.
 
+Para servicios Python, además, las variables sueltas (solo tipo y nombre): `POSTGRES_DB`, `MYSQL_DATABASE`, `DB_ENGINE` + `DB_NAME` (ej. `django.db.backends.postgresql` → PostgreSQL). Un servicio Django sin BD en `.env` reporta `db_type = null`: no se lee `settings.py`.
+
 ### Motores Soportados & Extracción de Nombre
 - **PostgreSQL**: `postgresql://user:pass@host:5432/mi_db` $\rightarrow$ Tipo: `PostgreSQL`, Nombre: `mi_db`
-- **SQLite**: `file:./prisma/dev.db` o `./data/database.db` $\rightarrow$ Tipo: `SQLite`, Nombre: `dev.db`
+- **SQLite**: `file:./prisma/dev.db`, `sqlite:///db.sqlite3` o `./data/database.db` $\rightarrow$ Tipo: `SQLite`, Nombre: `dev.db`
 - **MySQL**: `mysql://user:pass@host:3306/tienda` $\rightarrow$ Tipo: `MySQL`, Nombre: `tienda`
 - **MongoDB**: `mongodb://user:pass@host:27017/logs` $\rightarrow$ Tipo: `MongoDB`, Nombre: `logs`
 
-> 🔒 **Seguridad estricta:** La interfaz **NUNCA** expone contraseñas, tokens ni cadenas de conexión completas. Solo muestra `db_type` y `db_name`.
+El editor SQL usa la primera BD PostgreSQL encontrada entre los servicios (`api` primero, luego `web`).
+
+> 🔒 **Seguridad estricta:** La interfaz **NUNCA** expone contraseñas, tokens ni cadenas de conexión completas. Solo muestra `db_type` y `db_name` por servicio.
 
 ---
 
@@ -167,39 +227,96 @@ Satellite analiza automáticamente el entorno de cada aplicación registrada sin
 ### Endpoints de Aplicaciones (Protegidos)
 | Método | Endpoint | Descripción |
 |---|---|---|
-| `GET` | `/api/apps` | Lista todas las aplicaciones con su estado volátil de runtime |
-| `POST` | `/api/apps` | Registra una nueva app `{ name, path, port, packageManager }` |
-| `PUT` | `/api/apps/:id` | Edita metadata de una app detenida `{ name, path, port, packageManager }` |
+| `GET` | `/api/apps` | Lista las apps con sus `services` (cada uno con `state`) y el `state` agregado |
+| `POST` | `/api/apps/detect` | Recibe `{ path }` y sugiere `{ stack, services, warnings }` con puertos libres. No ejecuta código del proyecto |
+| `POST` | `/api/apps` | Registra una app (ver body abajo). Acepta el body viejo `{ name, path, port, packageManager }` como `stack: 'nextjs'` |
+| `PUT` | `/api/apps/:id` | Edita una app detenida (mismo body; también acepta el body viejo y cambios parciales de `name` / `path`) |
 | `DELETE` | `/api/apps/:id` | Elimina una app registrada del panel (no borra archivos en disco) |
-| `POST` | `/api/apps/:id/start` | Inicia el proceso de la app |
-| `POST` | `/api/apps/:id/stop` | Detiene el árbol de procesos mediante `tree-kill` |
-| `POST` | `/api/apps/:id/restart` | Detiene, espera 2.5s y vuelve a iniciar la app |
-| `POST` | `/api/apps/:id/update` | Ejecuta `git pull origin main` y re-detecta la base de datos |
-| `POST` | `/api/apps/:id/refresh-db` | Fuerza la re-detección de la base de datos desde `.env` |
-| `GET` | `/api/apps/:id/errors` | Obtiene el historial de los últimos 100 errores capturados |
+| `POST` | `/api/apps/:id/start[?service=web\|api]` | Inicia la app completa (`api` y luego `web`) o un servicio |
+| `POST` | `/api/apps/:id/stop[?service=web\|api]` | Detiene con `tree-kill` la app completa o un servicio |
+| `POST` | `/api/apps/:id/restart[?service=web\|api]` | Detiene, espera 2.5 s y vuelve a iniciar |
+| `POST` | `/api/apps/:id/update` | `git pull origin main` (una vez) + `postUpdateSteps` de cada servicio; re-detecta BD. Requiere la app detenida |
+| `POST` | `/api/apps/:id/refresh-db` | Re-detecta la BD de cada servicio; devuelve `{ databases: { web, api } }` |
+| `GET` | `/api/apps/:id/errors[?service=web\|api]` | Últimos 100 errores por servicio, cada uno con `service` |
+| `DELETE` | `/api/apps/:id/errors[?service=web\|api]` | Limpia el historial de errores (botón "Limpiar" del panel) |
+
+Body de `POST /api/apps` y `PUT /api/apps/:id`:
+
+```json
+{
+  "name": "Gestión de Comedor",
+  "path": "C:\\apps\\comedor",
+  "stack": "nextjs+fastapi",
+  "services": [
+    { "role": "web", "kind": "nextjs",  "cwd": "frontend", "port": 4552, "packageManager": "pnpm" },
+    { "role": "api", "kind": "fastapi", "cwd": "backend",  "port": 4553, "entry": "main:app", "pythonPath": null }
+  ]
+}
+```
+
+Validaciones (todo se guarda en una transacción):
+- `services` debe corresponder exactamente al `stack` (roles y tipos).
+- Puertos entre 1024 y 65535, únicos entre **todos** los servicios registrados, distintos entre sí dentro de la app y nunca el 4570 (ni el `PORT` de Satellite).
+- `cwd` relativo, existente y dentro de `path` (se rechaza `..` que salga de la carpeta o rutas absolutas).
+- `entry`: `modulo:objeto` o `modulo:funcion()`; en Django `proyecto.wsgi:application`.
+- `pythonPath` (opcional): ruta absoluta existente.
+
+Autodetección (`POST /api/apps/detect`): busca en la raíz y en `frontend`, `web`, `client`, `backend`, `api`, `server`. Next.js por `next` en `dependencies` (`pnpm-lock.yaml` → pnpm, `package-lock.json` → npm; avisa si falta el script `serve`); Django por `manage.py` (`DJANGO_SETTINGS_MODULE` → `<proyecto>.wsgi:application`); FastAPI / Flask por `requirements.txt` o `pyproject.toml`, con la entrada buscada en `main.py`, `app.py`, `app/main.py`, `src/main.py`, `wsgi.py` (`X = FastAPI(`, `X = Flask(` o `def create_app(`). Reporta el venv encontrado o su ausencia. Los puertos propuestos son los siguientes libres de 4551–4561 (y desde 4562 si se agota).
 
 ### Eventos WebSocket (`ws://localhost:4570`)
 - `init`: Envía la lista completa de aplicaciones y estados al conectar.
 - `apps`: Notifica cambios en la lista de aplicaciones registradas.
-- `status`: Notifica cambio de estado de una app (`running`, `starting`, `stopped`, `error`).
-- `error`: Emite un nuevo error capturado en `stdout`/`stderr`.
-- `update`: Emite el progreso y resultado de la actualización vía Git.
-- `db_update`: Emite nueva metadata de base de datos detectada.
+- `status`: `{ id, service, status }` — cambio de estado de un servicio (`running`, `starting`, `stopped`, `error`).
+- `app_status`: `{ id, status }` — estado agregado de la app (incluye `partial`).
+- `error`: `{ id, service, error: { ts, line, multiline? } }` — error capturado (un traceback completo llega como un solo error multilínea).
+- `update`: progreso de la actualización: `pulling`, `step` (`{ service, label, phase: start|done|warn|fail, output? }`), `success` (con `warnings`) o `error`.
+- `db_update`: `{ id, service, database }` — nueva metadata de BD de un servicio.
 
 ---
 
 ## ⚡ Ciclo de Vida de Procesos & Health Check
 
+Cada servicio tiene su propio proceso, puerto, estado y errores. Estados por servicio: `running`, `starting`, `stopped`, `error`. Estado agregado de la app: `error` si alguno está en error; `starting` si alguno arranca; `running` si todos corren; `stopped` si todos están detenidos; `partial` si hay mezcla de `running` y `stopped`.
+
 1. **Arranque (`startApp`)**:
-   - Ejecuta `npm run serve` o `pnpm run serve` según el `packageManager`.
-   - Estado transitorio: `starting`.
-   - Escucha `stdout` para detectar cadenas listas (`Ready in`, `ready - started`).
-   - Activa sondeo TCP recurrente (`startHealthPoll`) conectando al puerto de la app hasta confirmar respuesta.
-2. **Monitoreo (`startPeriodicCheck`)**:
-   - Una vez en estado `running`, realiza comprobaciones TCP periódicas cada 15 segundos.
-3. **Parada (`stopApp`)**:
-   - Utiliza `tree-kill` para terminar todo el árbol de procesos secundarios en Windows (`SIGTERM` / `SIGKILL`).
-   - Estado: `stopped`.
+   - Arranca `api` y luego `web`. Si `api` falla, `web` se arranca igual y el estado agregado lo refleja.
+   - Cada servicio se lanza con `spawn(file, args, { cwd, env, shell: false, windowsHide: true })`.
+   - Entorno del hijo: `process.env` **sin** las claves definidas en el `.env` de Satellite (las que parsea dotenv, p. ej. `DATABASE_URL`, `SESSION_SECRET`), más los `.env` del `cwd` del servicio (mismo orden de precedencia) y `PORT` con el puerto del servicio. `PATH`, `SystemRoot`, etc. sí llegan.
+   - Detecta el arranque por `readyPatterns` y por sondeo TCP (`startHealthPoll`, cada 5 s) al puerto del servicio.
+2. **Monitoreo (`reconcileAll`)**: cada 10 segundos, por servicio, comprueba su puerto. Adopta procesos que ya escuchaban en él (los marca `running` y guarda su PID) y marca `stopped` un servicio que no responde en 2 chequeos seguidos.
+3. **Parada (`stopApp`)**: `tree-kill` sobre el árbol del proceso (`SIGTERM` / `SIGKILL`) y, si el puerto sigue ocupado, sobre el PID que lo escucha. Detiene `web` y luego `api`.
+4. **Reinicio**: stop, 2.5 s, start.
+
+### Runners
+
+| Tipo | Comando | `readyPatterns` |
+|---|---|---|
+| `nextjs` | `npm run serve` / `pnpm run serve`, sin shell: npm vía `node npm-cli.js`; pnpm vía `pnpm.exe` (standalone) o el destino del shim `pnpm.cmd` (npm global, corepack o pnpm 10+) | `Ready in`, `ready - started` |
+| `fastapi` | `python -m uvicorn <entry> --host 0.0.0.0 --port <port>` (`--factory` si `entry` termina en `()`). Sin `--reload` ni `--workers` | `Application startup complete`, `Uvicorn running on` |
+| `flask` | `python -m waitress --host=0.0.0.0 --port=<port> <entry>` (`--call app:create_app` para factories) | `Serving on` |
+| `django` | `python -m waitress --host=0.0.0.0 --port=<port> <proyecto>.wsgi:application` | `Serving on` |
+
+Python:
+- Intérprete: `python_path` o, si está vacío, el primer venv del `cwd`: `.venv\Scripts\python.exe`, `venv\Scripts\python.exe`, `env\Scripts\python.exe` (`bin/python` en Linux). **Nunca** el Python global: si no hay venv, el servicio queda en `error` con "No se encontró entorno virtual en <cwd>".
+- Siempre se agregan `PYTHONUNBUFFERED=1` y `PYTHONIOENCODING=utf-8`.
+- Antes de arrancar se comprueba `import uvicorn` / `import waitress` en el venv; si falta, el error incluye el comando exacto para instalarlo. No se instala nada al arrancar.
+- Django con waitress no sirve estáticos: si el proyecto no usa WhiteNoise, la tarjeta muestra un aviso informativo.
+
+### Clasificación de logs
+
+Por contenido, no por stream (uvicorn y `logging` escriben INFO en stderr):
+- **Error**: líneas que empiezan con `ERROR` o `CRITICAL` (con o sin marca de tiempo), `Traceback (most recent call last):`, y en Next.js los patrones de error existentes.
+- Un traceback de Python se guarda como **un solo error multilínea**: desde `Traceback (most recent call last):` hasta la línea no indentada que lo cierra (`ValueError: ...`), incluidas las excepciones encadenadas. La línea `ERROR` que lo precede se une al mismo bloque.
+- `WARNING` → warn; todo lo demás → info. Solo los errores van al historial.
+
+### Actualizar vía Git (`/update`)
+
+Con la app detenida: `git pull origin main` una vez en `apps.path`, luego los `postUpdateSteps` de cada servicio (sin shell, con timeout y salida capturada; si un paso falla se detiene la secuencia y se reporta):
+- `nextjs`: ninguno (igual que antes).
+- `fastapi` / `flask`: `python -m pip install -r requirements.txt` si `requirements.txt` cambió en el pull.
+- `django`: lo anterior + `manage.py migrate --noinput` + `manage.py collectstatic --noinput` (solo si `STATIC_ROOT` está definido en settings; si falla se reporta como aviso, no aborta).
+
+La app no se reinicia sola.
 
 ---
 
@@ -217,6 +334,7 @@ Satellite analiza automáticamente el entorno de cada aplicación registrada sin
 - Node.js (v18 o superior)
 - PostgreSQL corriendo localmente
 - `pnpm` o `npm`
+- Para cada backend Python: un entorno virtual en su carpeta (`.venv`, `venv` o `env`, o indicar `pythonPath`) con sus dependencias y el servidor instalado: `uvicorn` para FastAPI, `waitress` para Flask y Django.
 
 ### 2. Configuración de Variables de Entorno (`.env`)
 Copiar `.env.example` a `.env` en la raíz del proyecto y completarlo. `.env` **no se versiona**.
@@ -240,7 +358,11 @@ node scripts/create-user.js correo@dominio.com
 ```bash
 pnpm test
 ```
-Las pruebas de punta a punta crean y borran una BD temporal `satellite_test_*` en el servidor de `DATABASE_URL`; se omiten si no hay Postgres.
+Las pruebas de punta a punta crean y borran BD temporales `satellite_*` en el servidor de `DATABASE_URL`; se omiten si no hay Postgres. Las de FastAPI / Flask (`tests/phase1/python-e2e.test.js`) además necesitan `SATELLITE_TEST_PYTHON` apuntando al `python.exe` de un venv con `fastapi`, `uvicorn`, `flask` y `waitress`; sin él se omiten:
+```powershell
+$env:SATELLITE_TEST_PYTHON = 'C:\satellite-test-venv\Scripts\python.exe'; pnpm test
+```
+Las carpetas de ejemplo por stack están en `tests/fixtures/`.
 
 ### 6. Iniciar Satellite
 ```bash
@@ -259,4 +381,6 @@ Al modificar o extender Satellite, seguir estas pautas obligatorias:
 1. **Consistencia de Diseño**: Mantener el **Light Theme** estricto utilizando las variables CSS de `:root`. Nunca reintroducir colores oscuros como fondo general ni utilizar emojis en el DOM.
 2. **Seguridad en Detección**: Cualquier extensión al módulo de detección de base de datos (`detectDatabase`) debe sanitizar las salidas para no exponer credenciales bajo ninguna circunstancia.
 3. **Procesos en Windows**: Al interactuar con procesos del sistema operativo, utilizar siempre `tree-kill` para evitar procesos huérfanos en segundo plano.
-4. **Validación de Puertos y Slugs**: Al agregar o editar apps, validar unicidad de `port` y `id` antes de persistir en PostgreSQL.
+4. **Validación de Puertos y Slugs**: Al agregar o editar apps, validar unicidad de `id` y de los puertos de **todos** los servicios (y el 4570) antes de persistir en PostgreSQL.
+5. **Sin shell**: los procesos administrados y los pasos de actualización se lanzan siempre con `shell: false`. Para un tipo de servicio nuevo, agregar un runner en `lib/runners/`; para un stack nuevo, una entrada en `lib/stacks.js`. No tocar el ciclo de vida para eso.
+6. **Entorno de los hijos**: nunca pasar a las apps administradas las variables del `.env` de Satellite.
