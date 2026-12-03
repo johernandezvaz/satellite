@@ -16,7 +16,9 @@ const sqlEditor = require('./sql-editor');
 const { requireSessionSecret } = require('./lib/config');
 const { createLoginRateLimiter } = require('./lib/login-rate-limit');
 const { createAuthenticatedWss } = require('./lib/ws-auth');
-const { buildChildEnv } = require('./lib/env');
+const { buildChildEnv, serviceEnvFiles } = require('./lib/env');
+const { createEnvRoutes } = require('./lib/env-routes');
+const { createBackupStore } = require('./lib/env-store');
 const { detectServiceDatabase, getPostgresUrl, parseConnectionString } = require('./lib/detect-db');
 const { validateAppInput, normalizeLegacyBody, resolveCwdInside, aggregateStatus, sortForStart, SATELLITE_PORT } = require('./lib/stacks');
 const { runStep, runSteps } = require('./lib/steps');
@@ -85,11 +87,13 @@ function makeRunnerCtx() {
     env: process.env,
     execPath: process.execPath,
     resolveCwd: resolveServiceCwd,
-    // Entorno del hijo: process.env sin las claves del .env de Satellite + .env del servicio + extra.
+    // Entorno del hijo: process.env sin las claves del .env de Satellite + extra (PORT...).
+    // Next.js lee sus propios .env; a Python se le inyectan los suyos (ver lib/env.js).
     buildEnv: (appData, service, extra = {}) => buildChildEnv({
       baseEnv: process.env,
       satelliteKeys: SATELLITE_ENV_KEYS,
       dir: resolveServiceCwd(appData, service),
+      files: serviceEnvFiles(service).injected ? serviceEnvFiles(service).files : [],
       extra: { PORT: String(service.port), ...extra },
     }),
   };
@@ -237,7 +241,7 @@ async function restartApp(id, role) {
 }
 
 function detectServiceDb(appData, service) {
-  return detectServiceDatabase(resolveServiceCwd(appData, service), service.kind);
+  return detectServiceDatabase(resolveServiceCwd(appData, service), service.kind, service.envFiles);
 }
 
 async function refreshDatabases(appData) {
@@ -310,6 +314,23 @@ app.get('/api/auth/me', (req, res) => {
   res.json({ authenticated: false });
 });
 
+
+// Editor de archivos .env (lib/env-routes.js).
+createEnvRoutes({
+  app,
+  requireAuth,
+  rateLimiter: loginRateLimiter,
+  db,
+  findApp,
+  resolveServiceCwd,
+  serviceStatus: (appData, role) => {
+    const service = appData.services.find(s => s.role === role);
+    return service ? serviceState(appData, service).status : 'stopped';
+  },
+  broadcast,
+  refreshDatabases,
+  backups: createBackupStore(path.join(__dirname, '.satellite-env-backups')),
+});
 
 app.get('/api/apps', requireAuth, (req, res) => {
   res.json(publicApps());
@@ -603,7 +624,7 @@ function resolveSqlTarget(req, res) {
   }
   let url = null;
   for (const { service } of unitsOf(appData)) {
-    url = getPostgresUrl(resolveServiceCwd(appData, service));
+    url = getPostgresUrl(resolveServiceCwd(appData, service), service);
     if (url) break;
   }
   if (!url) {

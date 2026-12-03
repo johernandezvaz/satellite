@@ -12,6 +12,7 @@
 3. [Base de Datos & Esquema](#-base-de-datos--esquema)
 4. [Mecanismo de Detección de Bases de Datos](#-mecanismo-de-detección-de-bases-de-datos)
 5. [Autenticación & Seguridad](#-autenticación--seguridad)
+   - [Editor de variables de entorno](#editor-de-variables-de-entorno)
 6. [API REST & Comunicación WebSocket](#-api-rest--comunicación-websocket)
 7. [Ciclo de Vida de Procesos & Health Check](#-ciclo-de-vida-de-procesos--health-check)
 8. [Dependencias & Stack Tecnológico](#-dependencias--stack-tecnológico)
@@ -68,7 +69,9 @@ Cualquier otra combinación se rechaza con `400` y un mensaje claro. El registro
 | `lib/runners/resolve-bin.js` | Resolución de `npm` / `pnpm` sin shell (`pnpm.exe`, shims `.cmd`, corepack) |
 | `lib/lifecycle.js` | Arranque, paro (`tree-kill`), health check TCP, reconciliación, adopción y PIDs por servicio |
 | `lib/log-classifier.js` | Clasificación de logs por contenido y agrupación de tracebacks |
-| `lib/env.js` | Lectura de `.env` y entorno de los procesos hijos |
+| `lib/env.js` | Qué `.env` usa cada servicio y entorno de los procesos hijos |
+| `lib/envfile.js` | Parser de `.env` que conserva el archivo byte a byte; aplica cambios por clave |
+| `lib/env-discovery.js` / `lib/env-store.js` / `lib/env-routes.js` | Descubrimiento de `.env`, escritura atómica y respaldos, API del editor |
 | `lib/detect-db.js` / `lib/detect-project.js` | Detección de BD por servicio y autodetección de stack |
 | `lib/steps.js` | Pasos de actualización (git, pip, migrate) sin shell, con timeout |
 
@@ -143,6 +146,7 @@ CREATE TABLE IF NOT EXISTS app_services (
   package_manager TEXT,                            -- 'npm' | 'pnpm' (solo nextjs)
   python_path     TEXT,                            -- python.exe del venv (solo python); null = autodetectar
   entry           TEXT,                            -- 'main:app', 'app:create_app()', 'miproyecto.wsgi:application'
+  env_files       JSONB,                           -- solo python: .env que se inyectan, en orden (null = .env.local, .env)
   db_type         TEXT,
   db_name         TEXT,
   UNIQUE (app_id, role)
@@ -158,6 +162,22 @@ CREATE TABLE IF NOT EXISTS app_services (
 3. Cada app sin servicios pasa a un servicio `role='web'`, `kind='nextjs'`, `cwd='.'` con su `port`, `package_manager`, `db_type` y `db_name` actuales.
 
 Los PID guardados como `.satellite-pids/<id>.pid` se renombran a `<id>.web.pid` al arrancar.
+
+### Tabla: `env_audit`
+
+Bitácora del editor de `.env`. **Nunca guarda valores**, solo qué clave se tocó.
+
+```sql
+CREATE TABLE IF NOT EXISTS env_audit (
+  id          SERIAL PRIMARY KEY,
+  user_email  TEXT,
+  app_id      TEXT NOT NULL,
+  file        TEXT NOT NULL,          -- ruta relativa a apps.path
+  key         TEXT,                   -- clave; 'A -> B' en rename; '*' al abrir el texto crudo; null en create/restore
+  action      TEXT NOT NULL CHECK (action IN ('reveal','set','delete','rename','create','restore')),
+  created_at  TIMESTAMPTZ DEFAULT NOW()
+);
+```
 
 ### Tabla: `users`
 
@@ -176,13 +196,15 @@ CREATE TABLE IF NOT EXISTS users (
 
 ## 🔍 Mecanismo de Detección de Bases de Datos
 
-Satellite analiza el entorno de **cada servicio** (sobre los `.env` de su `cwd`) sin ejecutar su código ni comprometer secretos.
+Satellite analiza el entorno de **cada servicio** sin ejecutar su código ni comprometer secretos. Lee **solo los `.env` que ese servicio carga de verdad**, en su `cwd`.
 
-### Archivos Inspeccionados (en orden de precedencia)
-1. `.env`
-2. `.env.local`
-3. `.env.production`
-4. `.env.development`
+### Qué `.env` usa cada servicio (de mayor a menor precedencia)
+| Servicio | Archivos | Quién los carga |
+|---|---|---|
+| Next.js | `.env.production.local` > `.env.local` > `.env.production` > `.env` | Next.js mismo. Satellite **no** los inyecta: solo pasa el entorno base filtrado + `PORT` |
+| FastAPI / Flask / Django | `.env.local` > `.env` (o la lista de `env_files`, el primero gana) | Satellite los carga y los inyecta al proceso. `.env.development` y `.env.production` no se cargan salvo que estén en `env_files` |
+
+Dentro de un archivo, si una clave se repite gana la última aparición (como dotenv y python-dotenv).
 
 ### Variables de Conexión Reconocidas
 `DATABASE_URL`, `DIRECT_URL`, `POSTGRES_URL`, `POSTGRES_PRISMA_URL`, `DATABASE_URL_NON_POOLING`, `MYSQL_URL`, `MONGODB_URI`, `MONGO_URI`.
@@ -197,7 +219,7 @@ Para servicios Python, además, las variables sueltas (solo tipo y nombre): `POS
 
 El editor SQL usa la primera BD PostgreSQL encontrada entre los servicios (`api` primero, luego `web`).
 
-> 🔒 **Seguridad estricta:** La interfaz **NUNCA** expone contraseñas, tokens ni cadenas de conexión completas. Solo muestra `db_type` y `db_name` por servicio.
+> 🔒 **Seguridad estricta:** la detección solo muestra `db_type` y `db_name` por servicio, nunca contraseñas ni cadenas de conexión. Los valores de los `.env` siguen la regla de la sección [Autenticación & Seguridad](#-autenticación--seguridad).
 
 ---
 
@@ -207,11 +229,28 @@ El editor SQL usa la primera BD PostgreSQL encontrada entre los servicios (`api`
 - **Protección de Rutas**: Todas las rutas de `/api/apps/*` y `/api/sql/*` requieren sesión activa (`requireAuth`). Las peticiones no autorizadas retornan código `401 Unauthorized`.
 - **WebSocket**: la sesión se valida en el upgrade; sin sesión válida se responde `401` y no se abre el socket. Al cerrar sesión se cierran los sockets de esa sesión.
 - **Límite de login**: 5 intentos por minuto por IP (correctos o no); el siguiente recibe `429` con `Retry-After`.
+- **Valores de `.env`**: los valores nunca viajan ni se muestran por defecto; solo se revelan uno por uno, con contraseña reciente, y todo queda auditado (sin valores). Detalle en [Editor de variables de entorno](#editor-de-variables-de-entorno).
+- **Confirmación de contraseña**: `POST /api/auth/confirm { password }` marca la sesión como confirmada por 5 minutos (`session.reauthAt`). Comparte el límite de intentos del login. Las rutas que revelan o escriben valores responden `403 { reauth_required: true }` sin esa confirmación.
 - **Usuarios**: no hay usuarios ni contraseñas por defecto en el código. Se administran con scripts (la contraseña se pide oculta, nunca como argumento; mínimo 12 caracteres, hash bcrypt cost 12):
   ```powershell
   node scripts/create-user.js correo@dominio.com
   node scripts/reset-password.js correo@dominio.com
   ```
+
+### Editor de variables de entorno
+
+Pestaña **Variables de entorno** del detalle de cada app (botón con icono de llave en la tarjeta), junto a la pestaña **Auditoría**.
+
+- **Descubrimiento**: busca `.env` y `.env.*` hasta 4 niveles dentro de `apps.path`. Salta `node_modules`, `.git`, `.next`, `.venv`, `venv`, `env`, `__pycache__`, `dist`, `build`, `.turbo`, `.satellite-pids` y `.satellite-env-backups`. No sigue symlinks ni junctions y toda ruta resuelta debe quedar dentro de `apps.path`. Por archivo informa servicio dueño (el `cwd` más profundo que lo contiene), qué servicio lo carga y con qué precedencia, número de variables, tamaño, fecha, si es plantilla (`.example`, `.sample`, `.template`) y si git lo ignora (`git check-ignore`; `null` sin repositorio). La UI avisa si un `.env` con valores no está ignorado.
+- **Enmascarado**: el contenido llega como `{ key, masked: '••••••', length, line, duplicated, effective, overriddenBy }`. Las claves que parecen secretas (`SECRET`, `PASSWORD`, `TOKEN`, `KEY`, `DATABASE_URL`, `*_URL`, …) no informan longitud. Van en claro solo `PORT`, `HOST`, `NODE_ENV`, `DEBUG`, `LOG_LEVEL`, `TZ`, `ALLOWED_HOSTS` y `NEXT_PUBLIC_*`.
+- **Edición**: los cambios se acumulan en la tabla (valor, agregar, renombrar, eliminar) y "Guardar" muestra un resumen **sin valores** antes de confirmar. Solo se envían los cambios; un valor enmascarado nunca se escribe de vuelta. Un `set` de una clave existente reemplaza su valor en la misma línea (la aparición efectiva); una clave nueva va al final; `delete` y `rename` afectan todas las apariciones. Claves `^[A-Za-z_][A-Za-z0-9_]*$`. Los valores con espacios, `#`, comillas, `$` o saltos de línea se citan para que Node y Python los lean igual.
+- **Archivo intacto**: el parser (`lib/envfile.js`) conserva comentarios, líneas en blanco, orden, `export `, comillas, multilínea, comentarios al final de línea, CRLF/LF y BOM; las líneas no tocadas quedan idénticas byte a byte.
+- **Concurrencia**: cada lectura trae un `etag` (sha256 del archivo). Si el archivo cambió, la escritura responde `409` y la UI recarga y avisa.
+- **Escritura atómica y respaldos**: se escribe a un temporal en la misma carpeta y se renombra. Antes de cada escritura se guarda el contenido anterior en `.satellite-env-backups/<appId>/<ruta-relativa-codificada>/<timestamp>.env` (carpeta de Satellite, ignorada por git); se conservan los últimos 20 por archivo. Restaurar también respalda el estado actual.
+- **Texto crudo**: solo tras confirmar contraseña, con el mismo control de `etag`; conserva BOM y fin de línea del archivo.
+- **Después de guardar**: si un servicio que carga el archivo está corriendo, la UI muestra "Requiere reinicio" con un botón para reiniciar solo ese servicio (no se reinicia solo). Si cambió una `NEXT_PUBLIC_*`, avisa que hace falta reconstruir (build). Se vuelve a detectar la BD (`db_update`) y se emite `env_update`.
+- **Plantilla**: si junto al archivo hay `<archivo>.example` o `.env.example` (`.sample`, `.template`), muestra las claves que faltan (botón "agregar") y las extras (solo informativo).
+- **No se borran archivos** desde Satellite.
 
 ---
 
@@ -223,6 +262,8 @@ El editor SQL usa la primera BD PostgreSQL encontrada entre los servicios (`api`
 | `GET` | `/api/auth/me` | Retorna `{ authenticated: boolean, email?: string }` |
 | `POST` | `/api/auth/login` | Recibe `{ email, password }`, inicia sesión |
 | `POST` | `/api/auth/logout` | Destruye la sesión del usuario |
+| `POST` | `/api/auth/confirm` | Recibe `{ password }`; confirma la contraseña por 5 minutos. Mismo límite que el login |
+| `GET` | `/api/auth/confirm` | `{ confirmed, expiresAt }` |
 
 ### Endpoints de Aplicaciones (Protegidos)
 | Método | Endpoint | Descripción |
@@ -239,6 +280,22 @@ El editor SQL usa la primera BD PostgreSQL encontrada entre los servicios (`api`
 | `POST` | `/api/apps/:id/refresh-db` | Re-detecta la BD de cada servicio; devuelve `{ databases: { web, api } }` |
 | `GET` | `/api/apps/:id/errors[?service=web\|api]` | Últimos 100 errores por servicio, cada uno con `service` |
 | `DELETE` | `/api/apps/:id/errors[?service=web\|api]` | Limpia el historial de errores (botón "Limpiar" del panel) |
+
+### Endpoints del editor de `.env` (Protegidos)
+`file` es siempre una ruta relativa a `apps.path`; rutas absolutas, con `..`, en carpetas excluidas o que no sean `.env`/`.env.*` responden `400`. Las marcadas con *reauth* requieren `POST /api/auth/confirm` en los últimos 5 minutos (si no, `403 { reauth_required: true }`).
+
+| Método | Endpoint | Descripción |
+|---|---|---|
+| `GET` | `/api/apps/:id/env-files` | Lista de archivos con servicio, `loadedBy`, conteo, tamaño, `mtime`, `template`, `gitIgnored`. Sin valores |
+| `GET` | `/api/apps/:id/env-files/content?file=` | Variables enmascaradas, `etag`, `eol`, `bom`, `loadedBy` y comparación con la plantilla |
+| `POST` | `/api/apps/:id/env-files/reveal` | *reauth*. `{ file, key, line? }` → el valor de **una** clave. Se audita |
+| `PATCH` | `/api/apps/:id/env-files` | *reauth*. `{ file, etag, changes: [{ op: 'set'\|'delete'\|'rename', key, value?, newKey? }] }`. `409` si el etag no coincide. Devuelve `{ etag, restartRequired: [roles], rebuildRequired }` |
+| `POST` | `/api/apps/:id/env-files/create` | *reauth*. `{ file, fromTemplate? }`. `409` si ya existe |
+| `GET` | `/api/apps/:id/env-files/backups?file=` | Respaldos del archivo (más reciente primero) |
+| `POST` | `/api/apps/:id/env-files/restore` | *reauth*. `{ file, backup }`; respalda el estado actual antes de restaurar |
+| `GET` | `/api/apps/:id/env-files/raw?file=` | *reauth*. Texto crudo (LF, sin BOM) + `etag`. Se audita como `reveal` con clave `*` |
+| `PUT` | `/api/apps/:id/env-files/raw` | *reauth*. `{ file, etag, content }`; conserva BOM y fin de línea originales; audita las claves que cambiaron |
+| `GET` | `/api/apps/:id/env-audit` | Últimos 100 eventos de `env_audit` de la app |
 
 Body de `POST /api/apps` y `PUT /api/apps/:id`:
 
@@ -260,6 +317,7 @@ Validaciones (todo se guarda en una transacción):
 - `cwd` relativo, existente y dentro de `path` (se rechaza `..` que salga de la carpeta o rutas absolutas).
 - `entry`: `modulo:objeto` o `modulo:funcion()`; en Django `proyecto.wsgi:application`.
 - `pythonPath` (opcional): ruta absoluta existente.
+- `envFiles` (opcional, solo Python): nombres `.env` / `.env.*` de la carpeta del servicio, en orden de precedencia (el primero gana), máximo 10. Vacío = `.env.local`, `.env`.
 
 Autodetección (`POST /api/apps/detect`): busca en la raíz y en `frontend`, `web`, `client`, `backend`, `api`, `server`. Next.js por `next` en `dependencies` (`pnpm-lock.yaml` → pnpm, `package-lock.json` → npm; avisa si falta el script `serve`); Django por `manage.py` (`DJANGO_SETTINGS_MODULE` → `<proyecto>.wsgi:application`); FastAPI / Flask por `requirements.txt` o `pyproject.toml`, con la entrada buscada en `main.py`, `app.py`, `app/main.py`, `src/main.py`, `wsgi.py` (`X = FastAPI(`, `X = Flask(` o `def create_app(`). Reporta el venv encontrado o su ausencia. Los puertos propuestos son los siguientes libres de 4551–4561 (y desde 4562 si se agota).
 
@@ -271,6 +329,7 @@ Autodetección (`POST /api/apps/detect`): busca en la raíz y en `frontend`, `we
 - `error`: `{ id, service, error: { ts, line, multiline? } }` — error capturado (un traceback completo llega como un solo error multilínea).
 - `update`: progreso de la actualización: `pulling`, `step` (`{ service, label, phase: start|done|warn|fail, output? }`), `success` (con `warnings`) o `error`.
 - `db_update`: `{ id, service, database }` — nueva metadata de BD de un servicio.
+- `env_update`: `{ appId, file }` — un `.env` de la app cambió desde el editor. Nunca lleva valores.
 
 ---
 
@@ -281,7 +340,7 @@ Cada servicio tiene su propio proceso, puerto, estado y errores. Estados por ser
 1. **Arranque (`startApp`)**:
    - Arranca `api` y luego `web`. Si `api` falla, `web` se arranca igual y el estado agregado lo refleja.
    - Cada servicio se lanza con `spawn(file, args, { cwd, env, shell: false, windowsHide: true })`.
-   - Entorno del hijo: `process.env` **sin** las claves definidas en el `.env` de Satellite (las que parsea dotenv, p. ej. `DATABASE_URL`, `SESSION_SECRET`), más los `.env` del `cwd` del servicio (mismo orden de precedencia) y `PORT` con el puerto del servicio. `PATH`, `SystemRoot`, etc. sí llegan.
+   - Entorno del hijo: `process.env` **sin** las claves definidas en el `.env` de Satellite (las que parsea dotenv, p. ej. `DATABASE_URL`, `SESSION_SECRET`), más `PORT` con el puerto del servicio. A los servicios Python se les inyectan además sus `.env` (`.env.local` > `.env`, o `env_files`); a Next.js no, porque Next los carga solo (ver [Qué `.env` usa cada servicio](#qué-env-usa-cada-servicio-de-mayor-a-menor-precedencia)). `PATH`, `SystemRoot`, etc. sí llegan.
    - Detecta el arranque por `readyPatterns` y por sondeo TCP (`startHealthPoll`, cada 5 s) al puerto del servicio.
 2. **Monitoreo (`reconcileAll`)**: cada 10 segundos, por servicio, comprueba su puerto. Adopta procesos que ya escuchaban en él (los marca `running` y guarda su PID) y marca `stopped` un servicio que no responde en 2 chequeos seguidos.
 3. **Parada (`stopApp`)**: `tree-kill` sobre el árbol del proceso (`SIGTERM` / `SIGKILL`) y, si el puerto sigue ocupado, sobre el PID que lo escucha. Detiene `web` y luego `api`.
@@ -362,7 +421,7 @@ Las pruebas de punta a punta crean y borran BD temporales `satellite_*` en el se
 ```powershell
 $env:SATELLITE_TEST_PYTHON = 'C:\satellite-test-venv\Scripts\python.exe'; pnpm test
 ```
-Las carpetas de ejemplo por stack están en `tests/fixtures/`.
+Las carpetas de ejemplo por stack están en `tests/fixtures/`. Las pruebas del editor de `.env` (`tests/env/`) no necesitan Postgres: montan las rutas reales en Express con una BD falsa en memoria.
 
 ### 6. Iniciar Satellite
 ```bash
@@ -379,7 +438,7 @@ Acceder al panel en:
 Al modificar o extender Satellite, seguir estas pautas obligatorias:
 
 1. **Consistencia de Diseño**: Mantener el **Light Theme** estricto utilizando las variables CSS de `:root`. Nunca reintroducir colores oscuros como fondo general ni utilizar emojis en el DOM.
-2. **Seguridad en Detección**: Cualquier extensión al módulo de detección de base de datos (`detectDatabase`) debe sanitizar las salidas para no exponer credenciales bajo ninguna circunstancia.
+2. **Valores de `.env` y credenciales**: los valores nunca viajan ni se muestran por defecto; solo se revelan uno por uno, con contraseña reciente, y todo queda auditado (sin valores). La detección de BD solo expone tipo y nombre. Ningún listado, evento WS, log ni fila de auditoría puede llevar valores.
 3. **Procesos en Windows**: Al interactuar con procesos del sistema operativo, utilizar siempre `tree-kill` para evitar procesos huérfanos en segundo plano.
 4. **Validación de Puertos y Slugs**: Al agregar o editar apps, validar unicidad de `id` y de los puertos de **todos** los servicios (y el 4570) antes de persistir en PostgreSQL.
 5. **Sin shell**: los procesos administrados y los pasos de actualización se lanzan siempre con `shell: false`. Para un tipo de servicio nuevo, agregar un runner en `lib/runners/`; para un stack nuevo, una entrada en `lib/stacks.js`. No tocar el ciclo de vida para eso.

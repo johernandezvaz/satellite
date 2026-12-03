@@ -1,6 +1,7 @@
 prompt.md
 node_modules
 .satellite-pids
+.satellite-env-backups
 docs
 DECISION.md
 

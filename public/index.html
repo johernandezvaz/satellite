@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.css" />
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="sql.css" />
+  <link rel="stylesheet" href="env.css" />
 </head>
 
 <body>
@@ -275,6 +276,79 @@
     </div>
   </aside>
 
+  <div class="overlay" id="envOverlay" onclick="closeAppDetail()" aria-hidden="true"></div>
+
+  <aside class="drawer env-drawer" id="envDrawer" role="dialog" aria-label="Detalle de la aplicación">
+    <div class="drawer-head">
+      <div class="env-head-main">
+        <div class="drawer-title" id="envTitle">—</div>
+        <div class="drawer-sub" id="envSub">—</div>
+        <div class="env-tabs" role="tablist">
+          <button class="env-tab active" data-tab="vars" role="tab" aria-selected="true" onclick="setEnvTab('vars')">Variables de entorno</button>
+          <button class="env-tab" data-tab="audit" role="tab" aria-selected="false" onclick="setEnvTab('audit')">Auditoría</button>
+        </div>
+      </div>
+      <div class="drawer-acts">
+        <button class="btn-icon" onclick="closeAppDetail()" aria-label="Cerrar detalle">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round">
+            <path d="M1 1l12 12M13 1L1 13" />
+          </svg>
+        </button>
+      </div>
+    </div>
+    <div class="env-body" id="envVarsPane">
+      <nav class="env-files" id="envFileList" aria-label="Archivos .env"></nav>
+      <section class="env-editor" id="envEditor" aria-live="polite"></section>
+    </div>
+    <div class="env-audit" id="envAuditPane" style="display:none">
+      <div id="envAuditList"></div>
+    </div>
+  </aside>
+
+  <div class="modal-overlay env-modal-overlay" id="envConfirmOverlay" onclick="closeEnvConfirm(false)" aria-hidden="true"></div>
+  <div class="modal env-modal" id="envConfirmModal" role="dialog" aria-modal="true" aria-labelledby="envConfirmTitle">
+    <div class="modal-head">
+      <h2 class="modal-title" id="envConfirmTitle">Confirmar</h2>
+      <button class="btn-icon" onclick="closeEnvConfirm(false)" aria-label="Cerrar">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round">
+            <path d="M1 1l12 12M13 1L1 13" />
+          </svg>
+      </button>
+    </div>
+    <div class="modal-form" id="envConfirmBody"></div>
+    <div class="modal-foot env-modal-foot">
+      <button type="button" class="btn btn-ghost" onclick="closeEnvConfirm(false)">Cancelar</button>
+      <button type="button" class="btn btn-primary" id="envConfirmOk" onclick="closeEnvConfirm(true)">Confirmar</button>
+    </div>
+  </div>
+
+  <div class="modal-overlay env-modal-overlay env-reauth-overlay" id="reauthOverlay" onclick="closeReauth(false)" aria-hidden="true"></div>
+  <div class="modal env-modal env-reauth" id="reauthModal" role="dialog" aria-modal="true" aria-labelledby="reauthTitle">
+    <div class="modal-head">
+      <h2 class="modal-title" id="reauthTitle">Confirma tu contraseña</h2>
+      <button class="btn-icon" onclick="closeReauth(false)" aria-label="Cancelar">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round">
+            <path d="M1 1l12 12M13 1L1 13" />
+          </svg>
+      </button>
+    </div>
+    <form class="modal-form" onsubmit="submitReauth(event)" novalidate>
+      <p class="env-reauth-text">Para ver o modificar valores de variables de entorno confirma tu contraseña. La confirmación vale 5 minutos y cada acción queda en la auditoría (sin valores).</p>
+      <div class="form-group">
+        <label class="form-label" for="reauthPassword">Contraseña</label>
+        <input type="password" id="reauthPassword" class="form-input" autocomplete="current-password" required />
+        <span class="env-reauth-error" id="reauthError" role="alert"></span>
+      </div>
+      <div class="modal-foot env-modal-foot">
+        <button type="button" class="btn btn-ghost" onclick="closeReauth(false)">Cancelar</button>
+        <button type="submit" class="btn btn-primary" id="reauthSubmit">Confirmar</button>
+      </div>
+    </form>
+  </div>
+
   <div class="modal-overlay" id="modalOverlay" onclick="closeAppModal()" aria-hidden="true"></div>
 
   <div class="modal modal-wide" id="appModal" role="dialog" aria-modal="true" aria-labelledby="modalTitleText">
@@ -366,6 +440,11 @@
           <input type="text" id="apiPython" class="form-input mono" autocomplete="off"
             placeholder="Autodetectar: .venv, venv o env de la carpeta" />
         </div>
+        <div class="form-group">
+          <label class="form-label" for="apiEnvFiles">Archivos .env que se inyectan (opcional)</label>
+          <input type="text" id="apiEnvFiles" class="form-input mono" autocomplete="off" placeholder=".env.local, .env" />
+          <span class="form-hint">En orden de precedencia: el primero gana. Vacío = .env.local, .env</span>
+        </div>
       </fieldset>
 
       <div class="modal-foot">
@@ -384,6 +463,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/matchbrackets.min.js"></script>
   <script src="app.js"></script>
   <script src="sql.js"></script>
+  <script src="env.js"></script>
 </body>
 
 </html>

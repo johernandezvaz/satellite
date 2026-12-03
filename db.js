@@ -42,6 +42,8 @@ async function migrateServices() {
         UNIQUE (app_id, role)
       )
     `);
+    // Lista ordenada de .env que Satellite inyecta a un servicio Python (null = .env.local, .env).
+    await client.query('ALTER TABLE app_services ADD COLUMN IF NOT EXISTS env_files JSONB');
     // Cada app vieja (sin servicios) pasa a un servicio web Next.js con su puerto y gestor actuales.
     await client.query(`
       INSERT INTO app_services (app_id, role, kind, cwd, port, package_manager, db_type, db_name)
@@ -98,6 +100,20 @@ async function initDB() {
     )
   `);
 
+  // Auditoría del editor de .env: nunca guarda valores, solo qué clave se tocó.
+  await query(`
+    CREATE TABLE IF NOT EXISTS env_audit (
+      id          SERIAL PRIMARY KEY,
+      user_email  TEXT,
+      app_id      TEXT NOT NULL,
+      file        TEXT NOT NULL,
+      key         TEXT,
+      action      TEXT NOT NULL CHECK (action IN ('reveal','set','delete','rename','create','restore')),
+      created_at  TIMESTAMPTZ DEFAULT NOW()
+    )
+  `);
+  await query('CREATE INDEX IF NOT EXISTS env_audit_app_idx ON env_audit (app_id, created_at DESC)');
+
   // Los usuarios se administran solo con scripts/create-user.js y scripts/reset-password.js.
 }
 
@@ -108,7 +124,7 @@ async function initDB() {
 // compatibilidad: la fuente de verdad es app_services.
 
 const SERVICE_COLS = `id, app_id AS "appId", role, kind, cwd, port, package_manager AS "packageManager",
-  python_path AS "pythonPath", entry, db_type AS "dbType", db_name AS "dbName"`;
+  python_path AS "pythonPath", entry, env_files AS "envFiles", db_type AS "dbType", db_name AS "dbName"`;
 
 function rowToService(row) {
   return {
@@ -120,6 +136,7 @@ function rowToService(row) {
     packageManager: row.packageManager || null,
     pythonPath: row.pythonPath || null,
     entry: row.entry || null,
+    envFiles: Array.isArray(row.envFiles) && row.envFiles.length ? row.envFiles : null,
     database: { type: row.dbType ?? null, name: row.dbName ?? null },
   };
 }
@@ -141,10 +158,11 @@ async function getApps() {
 async function insertServices(client, appId, services) {
   for (const s of services) {
     await client.query(`
-      INSERT INTO app_services (app_id, role, kind, cwd, port, package_manager, python_path, entry, db_type, db_name)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      INSERT INTO app_services (app_id, role, kind, cwd, port, package_manager, python_path, entry, db_type, db_name, env_files)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
     `, [appId, s.role, s.kind, s.cwd || '.', s.port, s.packageManager || null, s.pythonPath || null,
-      s.entry || null, s.database?.type ?? null, s.database?.name ?? null]);
+      s.entry || null, s.database?.type ?? null, s.database?.name ?? null,
+      s.envFiles?.length ? JSON.stringify(s.envFiles) : null]);
   }
 }
 
@@ -235,6 +253,25 @@ async function getSqlAudit({ appId, limit = 100 } = {}) {
 }
 
 
+/** Registra una acción del editor de .env. Nunca recibe valores. */
+async function insertEnvAudit({ userEmail, appId, file, key = null, action }, client = null) {
+  await (client || { query }).query('INSERT INTO env_audit (user_email, app_id, file, key, action) VALUES ($1, $2, $3, $4, $5)',
+    [userEmail || null, appId, file, key, action]);
+}
+
+async function getEnvAudit(appId, limit = 100) {
+  const res = await query(`
+    SELECT id, user_email AS "userEmail", app_id AS "appId", file, key, action, created_at AS "createdAt"
+    FROM env_audit WHERE app_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2
+  `, [appId, Math.min(parseInt(limit) || 100, 500)]);
+  return res.rows;
+}
+
+async function getUserById(id) {
+  const res = await query('SELECT id, email, password_hash FROM users WHERE id = $1', [id]);
+  return res.rows[0] || null;
+}
+
 async function getUserByEmail(email) {
   const clean = (email || '').trim().toLowerCase();
   const res = await query('SELECT id, email, password_hash FROM users WHERE LOWER(TRIM(email)) = $1', [clean]);
@@ -291,4 +328,8 @@ module.exports = {
   insertSqlAudit,
   updateSqlAuditStatus,
   getSqlAudit,
+  insertEnvAudit,
+  getEnvAudit,
+  getUserById,
+  transaction,
 };

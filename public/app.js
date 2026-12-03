@@ -124,6 +124,10 @@ function handleMsg(msg) {
       handleUpdateMsg(msg);
       break;
 
+    case 'env_update':
+      if (typeof handleEnvUpdate === 'function') handleEnvUpdate(msg);
+      break;
+
     case 'db_update': {
       const svc = findService(msg.id, msg.service);
       if (svc) {
@@ -196,6 +200,8 @@ const ICON_STOP = `<svg width="9" height="9" viewBox="0 0 9 9" fill="currentColo
 const ICON_INFO = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="6" r="5"/><path d="M6 5.5v3M6 3.5h.01"/></svg>`;
 const ICON_DOWN = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 1v8M3 6l3 3 3-3M1 11h10"/></svg>`;
 const ICON_REFRESH_DB = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1 6A5 5 0 0110.5 3.5M11 6a5 5 0 01-9.5 2.5"/><path d="M9.5 1v3H11"/><path d="M1 9l1.5-1.5"/></svg>`;
+
+const ICON_KEY = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4" cy="8" r="2.6"/><path d="M5.9 6.1L10.5 1.5M8.5 3.5l1.5 1.5M7.3 4.7l1.2 1.2"/></svg>`;
 
 const STATUS_LABELS = {
   running: 'Corriendo',
@@ -401,6 +407,9 @@ function cardInnerHTML(app) {
         </button>
         <button class="btn btn-db-refresh" id="bdb-${app.id}" onclick="doRefreshDB('${app.id}')" title="Re-detectar base de datos">
           ${ICON_REFRESH_DB}
+        </button>
+        <button class="btn btn-db-refresh" id="benv-${app.id}" onclick="openAppDetail('${app.id}')" title="Variables de entorno" aria-label="Variables de entorno de ${esc(app.name)}">
+          ${ICON_KEY}
         </button>
       </div>
       <div class="git-output" id="go-${app.id}"></div>
@@ -658,6 +667,7 @@ function fillServiceFields(services) {
   $('apiPort').value = apiSvc?.port ?? '';
   $('apiEntry').value = apiSvc?.entry ?? '';
   $('apiPython').value = apiSvc?.pythonPath ?? '';
+  $('apiEnvFiles').value = (apiSvc?.envFiles || []).join(', ');
 }
 
 function resetAppForm() {
@@ -752,6 +762,7 @@ function collectAppForm() {
       port: intOrNull($('apiPort').value),
       entry: $('apiEntry').value.trim(),
       pythonPath: $('apiPython').value.trim() || null,
+      envFiles: $('apiEnvFiles').value.split(',').map(s => s.trim()).filter(Boolean),
     };
   });
   return { name: $('inputName').value.trim(), path: $('inputPath').value.trim(), stack, services };

@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { buildChildEnv, loadEnvDir } = require('../../lib/env');
+const { buildChildEnv, loadEnvFiles, serviceEnvFiles } = require('../../lib/env');
 const { detectDatabase, parseConnectionString } = require('../../lib/detect-db');
 const { resolveNodeTool, parseCmdShim, findOnPath } = require('../../lib/runners/resolve-bin');
 const { nextjs } = require('../../lib/runners/nextjs');
@@ -34,6 +34,7 @@ test('buildChildEnv: quita solo las claves del .env de Satellite y conserva PATH
     baseEnv: { PATH: 'C:\\bin', SystemRoot: 'C:\\Windows', DATABASE_URL: 'postgresql://sat', SESSION_SECRET: 's', OTHER: 'x' },
     satelliteKeys: ['DATABASE_URL', 'SESSION_SECRET'],
     dir,
+    files: ['.env.local', '.env'],
     extra: { PORT: '4551' },
   });
   assert.equal(env.PATH, 'C:\\bin');
@@ -41,7 +42,7 @@ test('buildChildEnv: quita solo las claves del .env de Satellite y conserva PATH
   assert.equal(env.OTHER, 'x');
   assert.equal(env.SESSION_SECRET, undefined);
   assert.equal(env.DATABASE_URL, 'postgresql://u:password@h/app_db', 'la de la app, no la de Satellite');
-  assert.equal(env.APP_VAR, '2', '.env.local sobrescribe .env');
+  assert.equal(env.APP_VAR, '2', '.env.local gana sobre .env');
   assert.equal(env.PORT, '4551');
 });
 
@@ -55,12 +56,23 @@ test('buildChildEnv: sin .env propio no hereda DATABASE_URL de Satellite', () =>
   assert.equal(env.Path, 'C:\\bin');
 });
 
-test('loadEnvDir respeta el orden .env, .env.local, .env.production, .env.development', () => {
+test('loadEnvFiles: el primer archivo de la lista gana', () => {
   const dir = tmpDir();
-  fs.writeFileSync(path.join(dir, '.env'), 'A=env\nB=env');
-  fs.writeFileSync(path.join(dir, '.env.production'), 'A=prod');
+  fs.writeFileSync(path.join(dir, '.env'), 'A=env\nB=env\nC=env');
+  fs.writeFileSync(path.join(dir, '.env.local'), 'A=local');
   fs.writeFileSync(path.join(dir, '.env.development'), 'B=dev');
-  assert.deepEqual(loadEnvDir(dir), { A: 'prod', B: 'dev' });
+  assert.deepEqual(loadEnvFiles(dir, ['.env.local', '.env']), { A: 'local', B: 'env', C: 'env' });
+  assert.deepEqual(loadEnvFiles(dir, ['.env.development', '.env.local', '.env']), { A: 'local', B: 'dev', C: 'env' });
+});
+
+test('serviceEnvFiles: Next.js no inyecta; Python usa .env.local, .env o env_files', () => {
+  assert.deepEqual(serviceEnvFiles({ kind: 'nextjs' }), { files: ['.env.production.local', '.env.local', '.env.production', '.env'], injected: false });
+  assert.deepEqual(serviceEnvFiles({ kind: 'fastapi' }), { files: ['.env.local', '.env'], injected: true });
+  assert.deepEqual(serviceEnvFiles({ kind: 'django', envFiles: ['.env.production', '.env'] }), { files: ['.env.production', '.env'], injected: true });
+  const dir = tmpDir();
+  fs.writeFileSync(path.join(dir, '.env'), 'APP_VAR=1');
+  const env = buildChildEnv({ baseEnv: { PATH: 'x' }, dir, files: [], extra: { PORT: '4551' } });
+  assert.deepEqual(env, { PATH: 'x', PORT: '4551' }, 'sin lista no se inyecta nada');
 });
 
 test('detectDatabase no expone credenciales', () => {

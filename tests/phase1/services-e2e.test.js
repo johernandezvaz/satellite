@@ -130,10 +130,11 @@ describe('Apps con servicios (punta a punta)', () => {
     await ws.waitFor(m => m.type === 'app_status' && m.id === 'nueva' && m.status === 'running');
     await ws.waitFor(m => m.type === 'error' && m.id === 'nueva' && m.service === 'web');
 
-    // El hijo recibe PORT y su .env, pero no las claves del .env de Satellite; PATH sí llega.
+    // El hijo recibe PORT y PATH, pero no las claves del .env de Satellite. Satellite no inyecta el .env
+    // a Next.js (Next lo carga por su cuenta; este fixture no es Next, así que no lo ve).
     const info = await (await fetch(`http://127.0.0.1:${webPort}/`)).json();
     assert.equal(info.port, webPort);
-    assert.equal(info.fixtureVar, 'desde-env');
+    assert.equal(info.fixtureVar, null);
     assert.equal(info.hasPath, true);
     assert.equal(info.hasSessionSecret, false);
 
