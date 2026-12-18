@@ -1,0 +1,46 @@
+/* TEMPORAL: traduce las variables antiguas a tokens mientras sql.css y env.css no se migran.
+   Se borra en el paso 5 (SQL), después del 4b (.env). */
+
+.sql-view,
+.audit-drawer,
+.env-drawer,
+.confirm-body {
+  --white: var(--surface);
+  --navy: var(--ink);
+  --blue: var(--accent);
+  --pale-blue: var(--accent-tint);
+  --slate: var(--ink-muted);
+  --green: var(--green-ink);
+  --amber: var(--amber-ink);
+  --red: var(--red-ink);
+  --surface-2: var(--surface-raised);
+  --border: var(--hairline);
+  --border-md: var(--hairline-strong);
+  --border-hi: var(--ink-muted);
+  --text-1: var(--ink);
+  --text-2: var(--ink-soft);
+  --text-3: var(--ink-muted);
+  --r: var(--r-lg);
+}
+
+.panel .sql-view {
+  max-width: none;
+  padding: 0;
+}
+
+.sql-view .sql-textarea {
+  background: var(--canvas);
+}
+
+.sql-view .CodeMirror {
+  background: var(--canvas);
+  color: var(--ink);
+}
+
+.sql-view .CodeMirror-cursor {
+  border-color: var(--ink);
+}
+
+.sql-view .CodeMirror-selected {
+  background: var(--selection);
+}

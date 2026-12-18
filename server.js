@@ -273,7 +273,15 @@ app.use(express.json());
 app.use(sessionMiddleware);
 
 app.use(express.static(path.join(__dirname, 'public'), { index: false }));
-app.use('/assets', express.static(path.join(__dirname, 'assets')));
+// Fuentes y CodeMirror locales (sin CDN). No piden sesión: el login también los usa.
+for (const [route, dir] of [
+  ['inter', '@fontsource/inter/files'],
+  ['instrument-serif', '@fontsource/instrument-serif/files'],
+  ['jetbrains-mono', '@fontsource/jetbrains-mono/files'],
+  ['codemirror', 'codemirror'],
+]) {
+  app.use(`/vendor/${route}`, express.static(path.join(__dirname, 'node_modules', dir), { index: false }));
+}
 
 function requireAuth(req, res, next) {
   if (req.session && req.session.userId) return next();

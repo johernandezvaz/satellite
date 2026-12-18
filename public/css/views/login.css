@@ -1,0 +1,61 @@
+/* Vista de acceso: tarjeta sobre el aura. */
+
+.login-page {
+  display: grid;
+  place-items: center;
+  padding: var(--space-xl) var(--space-md);
+  background: var(--aura) no-repeat, var(--canvas);
+}
+
+.login-card {
+  width: 100%;
+  max-width: 380px;
+  padding: var(--space-xxl);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-xl);
+}
+
+.login-logo {
+  display: block;
+  width: 112px;
+  height: auto;
+  margin-bottom: var(--space-xl);
+}
+
+.login-title {
+  font: 400 var(--text-display-lg) var(--font-display);
+  letter-spacing: -0.88px;
+  color: var(--ink-bright);
+}
+
+.login-sub {
+  margin: var(--space-xxs) 0 var(--space-xl);
+  color: var(--ink-muted);
+}
+
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.login-form .btn {
+  margin-top: var(--space-xs);
+}
+
+.login-error {
+  display: none;
+}
+
+.login-error.show {
+  display: flex;
+}
+
+.login-footer {
+  margin-top: var(--space-xl);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--hairline-soft);
+  font: 400 var(--text-caption) var(--font-sans);
+  color: var(--ink-muted);
+}

@@ -6,296 +6,178 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Satellite — Panel de Control</title>
   <meta name="description" content="Panel centralizado de gestión para aplicaciones del ecosistema Safe Demo." />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css" />
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.css" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="/vendor/codemirror/lib/codemirror.css" />
+  <link rel="stylesheet" href="/vendor/codemirror/addon/hint/show-hint.css" />
+  <link rel="stylesheet" href="/css/tokens.css" />
+  <link rel="stylesheet" href="/css/base.css" />
+  <link rel="stylesheet" href="/css/components.css" />
+  <link rel="stylesheet" href="/css/views/panel.css" />
+  <link rel="stylesheet" href="/css/legacy.css" />
   <link rel="stylesheet" href="sql.css" />
   <link rel="stylesheet" href="env.css" />
 </head>
 
 <body>
+  <script src="/js/icons.js"></script>
 
-  <header class="header" role="banner">
-    <div class="header-inner">
-      <div class="header-brand">
-        <div>
-          <div class="brand-name">Satellite</div>
-          <div class="brand-sub">Panel de Control</div>
-        </div>
+  <header class="top-nav">
+    <button type="button" class="icon-btn nav-menu" data-action="open-sidebar" aria-label="Abrir menú"><svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-menu" /></svg></button>
+    <div class="top-nav-brand"><svg class="icon" width="24" height="24" aria-hidden="true"><use href="#i-satellite" /></svg><span>Satellite</span></div>
+
+    <div class="top-nav-right">
+      <div class="conn" id="connBadge" data-state="connecting" role="status">
+        <span class="dot"></span>
+        <span id="connLabel">Conectando…</span>
       </div>
-
-      <div class="header-right">
-        <div class="conn-badge" id="connBadge" role="status" aria-live="polite">
-          <span class="conn-dot"></span>
-          <span id="connLabel">Conectando...</span>
-        </div>
-
-        <div class="user-info" id="userInfo" style="display:none">
-          <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5"
-            stroke-linecap="round">
-            <circle cx="6.5" cy="4.5" r="2.5" />
-            <path d="M1 12c0-3.03 2.46-5.5 5.5-5.5S12 8.97 12 12" />
-          </svg>
-          <span id="userEmail"></span>
-        </div>
-
-        <button class="btn btn-ghost" id="sqlBtn" onclick="openSqlView()">
-          <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5"
-            stroke-linecap="round">
-            <ellipse cx="6.5" cy="2.8" rx="5" ry="1.8" />
-            <path d="M1.5 2.8v7.4c0 1 2.24 1.8 5 1.8s5-.8 5-1.8V2.8M1.5 6.5c0 1 2.24 1.8 5 1.8s5-.8 5-1.8" />
-          </svg>
-          Editor SQL
-        </button>
-
-        <button class="btn btn-ghost" id="panelBtn" onclick="closeSqlView()" style="display:none">
-          <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5"
-            stroke-linecap="round">
-            <rect x="1" y="1" width="4.5" height="4.5" rx="1" />
-            <rect x="7.5" y="1" width="4.5" height="4.5" rx="1" />
-            <rect x="1" y="7.5" width="4.5" height="4.5" rx="1" />
-            <rect x="7.5" y="7.5" width="4.5" height="4.5" rx="1" />
-          </svg>
-          Panel
-        </button>
-
-        <button class="btn btn-primary" id="addAppBtn" onclick="openAddModal()">
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round">
-            <path d="M6 1v10M1 6h10" />
-          </svg>
-          Agregar App
-        </button>
-
-        <button class="btn btn-ghost" id="logoutBtn" onclick="doLogout()" title="Cerrar sesión" style="display:none">
-          <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5"
-            stroke-linecap="round" stroke-linejoin="round">
-            <path d="M8.5 1H11a1 1 0 011 1v9a1 1 0 01-1 1H8.5M5.5 9.5L8 7 5.5 4.5M8 7H1" />
-          </svg>
-          Salir
-        </button>
-      </div>
+      <div class="top-nav-user" id="userInfo" hidden><svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-user" /></svg><span id="userEmail"></span></div>
+      <button type="button" class="icon-btn" id="logoutBtn" data-action="logout" data-tip="Cerrar sesión" aria-label="Cerrar sesión" hidden><svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-logout" /></svg></button>
     </div>
   </header>
 
-  <div class="stats-wrap" role="region" aria-label="Estadísticas">
-    <div class="stats-bar">
-      <div class="stat">
-        <span class="stat-n" id="statTotal">0</span>
-        <span class="stat-lbl">Total</span>
-      </div>
-      <div class="stat">
-        <span class="stat-n c-green" id="statRunning">0</span>
-        <span class="stat-lbl">Corriendo</span>
-      </div>
-      <div class="stat">
-        <span class="stat-n c-slate" id="statStopped">0</span>
-        <span class="stat-lbl">Detenidas</span>
-      </div>
-      <div class="stat">
-        <span class="stat-n c-red" id="statErrors">0</span>
-        <span class="stat-lbl">Con Errores</span>
-      </div>
-    </div>
-  </div>
+  <aside class="app-sidebar" id="sidebar" aria-label="Navegación">
+    <nav class="sidebar-group">
+      <button type="button" class="sidebar-item" id="navPanel" data-action="nav-panel" aria-current="page" title="Proyectos"><svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-grid" /></svg><span>Proyectos</span></button>
+      <button type="button" class="sidebar-item" id="navSql" data-action="nav-sql" title="SQL"><svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-database" /></svg><span>SQL</span></button>
+    </nav>
+    <div class="overline sidebar-title" id="sidebarTitle">Proyectos</div>
+    <nav class="sidebar-group" id="sidebarProjects" aria-labelledby="sidebarTitle"></nav>
+  </aside>
 
-  <main class="main" role="main">
-    <div class="section-header">
-      <span class="section-title">Aplicaciones registradas</span>
-    </div>
-
-    <div class="apps-grid" id="appsGrid" aria-label="Lista de aplicaciones"></div>
-
-    <div class="empty-state" id="emptyState" style="display:none" role="status">
-      <div class="empty-icon">
-        <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-          <circle cx="16" cy="16" r="5" />
-          <path d="M16 2v4M16 26v4M2 16h4M26 16h4" />
-          <path d="M6.34 6.34l2.83 2.83M22.83 22.83l2.83 2.83M6.34 25.66l2.83-2.83M22.83 9.17l2.83-2.83" opacity=".5" />
-        </svg>
+  <main class="panel">
+    <section id="panelView" aria-labelledby="panelTitle">
+      <div class="view-head">
+        <div>
+          <h1 class="view-title" id="panelTitle">Proyectos</h1>
+          <ul class="stats" aria-label="Estadísticas">
+            <li><b id="statTotal">0</b> en total</li>
+            <li><b id="statRunning">0</b> en ejecución</li>
+            <li><b id="statStopped">0</b> sin ejecutar</li>
+            <li><b id="statErrors">0</b> con errores</li>
+          </ul>
+        </div>
+        <button type="button" class="btn btn-primary" id="addAppBtn" data-action="app-add"><svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-plus" /></svg>Agregar proyecto</button>
       </div>
-      <h2>Sin aplicaciones registradas</h2>
-      <p>Agrega tu primera app para comenzar a gestionarla</p>
-      <button class="btn btn-primary" onclick="openAddModal()">
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2"
-          stroke-linecap="round">
-          <path d="M6 1v10M1 6h10" />
-        </svg>
-        Agregar App
-      </button>
-    </div>
+
+      <div class="projects-grid" id="appsGrid"></div>
+
+      <div class="empty-state" id="emptyState" hidden>
+        <svg class="icon" width="32" height="32" aria-hidden="true"><use href="#i-satellite" /></svg>
+        <h2 class="empty-title">Aún no hay proyectos</h2>
+        <p>Agrega el primero para iniciarlo y vigilarlo desde aquí.</p>
+        <button type="button" class="btn btn-primary" data-action="app-add"><svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-plus" /></svg>Agregar proyecto</button>
+      </div>
+    </section>
+
+    <section class="sql-view" id="sqlView" aria-label="Editor SQL" hidden>
+      <div class="sql-toolbar">
+        <select id="sqlApp" class="input sql-app-select" data-change="sql-app" aria-label="Base de datos"></select>
+
+        <div class="sql-mode" role="group" aria-label="Modo">
+          <button type="button" class="sql-mode-btn active" data-mode="read" data-action="sql-mode"><svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-eye" /></svg>Lectura</button>
+          <button type="button" class="sql-mode-btn" data-mode="write" data-action="sql-mode"><svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-edit" /></svg>Escritura</button>
+        </div>
+
+        <div class="sql-toolbar-right">
+          <button type="button" class="btn btn-ghost" data-action="sql-audit"><svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-history" /></svg>Bitácora</button>
+          <button type="button" class="btn btn-primary sql-run" id="sqlRunBtn" data-action="sql-run" title="Ctrl + Enter">
+            <span id="sqlRunIcon"><svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-play" /></svg></span>
+            <span id="sqlRunLabel">Ejecutar</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="sql-write-note">
+        Modo escritura activo: cada ejecución abre una transacción que debes confirmar o revertir.
+      </div>
+
+      <div class="sql-layout">
+        <aside class="sql-side">
+          <div class="sql-side-head">
+            <span class="overline">Tablas</span>
+            <span class="sql-side-sub" id="sqlSchemaSub">—</span>
+          </div>
+          <input type="text" id="sqlSchemaFilter" class="input sql-filter" placeholder="Filtrar tablas..."
+            data-input="sql-filter" aria-label="Filtrar tablas" autocomplete="off" />
+          <div class="sql-schema-list" id="sqlSchemaList">
+            <div class="sql-side-empty">Selecciona un proyecto para ver sus tablas</div>
+          </div>
+        </aside>
+
+        <div class="sql-main">
+          <div class="sql-editor-wrap">
+            <textarea id="sqlInput" class="sql-textarea" spellcheck="false" placeholder="SELECT * FROM ..." aria-label="Consulta SQL"></textarea>
+          </div>
+
+          <div class="sql-tx-banner" id="sqlTxBanner" style="display:none" role="alert">
+            <div class="sql-tx-info">
+              <strong>Transacción abierta</strong>
+              <span id="sqlTxRows">0 filas afectadas</span>
+              <span class="sql-tx-countdown">Se revierte sola en <b id="sqlTxCountdown">—</b></span>
+            </div>
+            <div class="sql-tx-acts">
+              <button type="button" class="btn btn-ghost" data-action="sql-rollback">Revertir</button>
+              <button type="button" class="btn btn-commit" data-action="sql-commit">Confirmar (COMMIT)</button>
+            </div>
+          </div>
+
+          <div class="sql-results">
+            <div class="sql-results-head">
+              <div class="sql-tabs" id="sqlResultTabs"></div>
+              <span class="sql-result-meta" id="sqlResultMeta"></span>
+              <button type="button" class="btn btn-ghost btn-sm sql-csv" id="sqlCsvBtn" data-action="sql-csv" style="display:none"><svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-download" /></svg>CSV</button>
+            </div>
+            <div class="sql-result-body" id="sqlResultBody">
+              <div class="sql-placeholder">Ejecuta una consulta con <kbd>Ctrl</kbd> + <kbd>Enter</kbd></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
 
-  <section class="sql-view" id="sqlView" style="display:none" aria-label="Editor SQL">
-    <div class="sql-toolbar">
-      <select id="sqlApp" class="form-input sql-app-select" onchange="selectSqlApp(this.value)"
-        aria-label="Base de datos"></select>
 
-      <div class="sql-mode" role="group" aria-label="Modo">
-        <button class="sql-mode-btn active" data-mode="read" onclick="setSqlMode('read')">
-          <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"
-            stroke-linecap="round" stroke-linejoin="round">
-            <path d="M1 6s2-4 5-4 5 4 5 4-2 4-5 4-5-4-5-4z" />
-            <circle cx="6" cy="6" r="1.5" />
-          </svg>
-          Lectura
-        </button>
-        <button class="sql-mode-btn" data-mode="write" onclick="setSqlMode('write')">
-          <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"
-            stroke-linecap="round" stroke-linejoin="round">
-            <path d="M8.5 1.5l2 2L4 10H2V8l6.5-6.5z" />
-          </svg>
-          Escritura
-        </button>
-      </div>
-
-      <div class="sql-toolbar-right">
-        <button class="btn btn-ghost" onclick="openAuditDrawer()">
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"
-            stroke-linecap="round">
-            <circle cx="6" cy="6" r="5" />
-            <path d="M6 3v3l2 1.5" />
-          </svg>
-          Bitácora
-        </button>
-        <button class="btn btn-primary sql-run" id="sqlRunBtn" onclick="runSql()" title="Ctrl + Enter">
-          <span id="sqlRunIcon"><svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor">
-              <path d="M2 1.5l7 4-7 4V1.5z" />
-            </svg></span>
-          <span id="sqlRunLabel">Ejecutar</span>
-        </button>
-      </div>
-    </div>
-
-    <div class="sql-write-note">
-      Modo escritura activo: cada ejecución abre una transacción que debes confirmar o revertir.
-    </div>
-
-    <div class="sql-layout">
-      <aside class="sql-side">
-        <div class="sql-side-head">
-          <span class="section-title">Tablas</span>
-          <span class="sql-side-sub" id="sqlSchemaSub">—</span>
-        </div>
-        <input type="text" id="sqlSchemaFilter" class="form-input sql-filter" placeholder="Filtrar tablas..."
-          oninput="renderSqlSchema()" autocomplete="off" />
-        <div class="sql-schema-list" id="sqlSchemaList">
-          <div class="sql-side-empty">Selecciona una app para ver sus tablas</div>
-        </div>
-      </aside>
-
-      <div class="sql-main">
-        <div class="sql-editor-wrap">
-          <textarea id="sqlInput" class="sql-textarea" spellcheck="false" placeholder="SELECT * FROM ..."></textarea>
-        </div>
-
-        <div class="sql-tx-banner" id="sqlTxBanner" style="display:none" role="alert">
-          <div class="sql-tx-info">
-            <strong>Transacción abierta</strong>
-            <span id="sqlTxRows">0 filas afectadas</span>
-            <span class="sql-tx-countdown">Se revierte sola en <b id="sqlTxCountdown">—</b></span>
-          </div>
-          <div class="sql-tx-acts">
-            <button class="btn btn-ghost" onclick="finishSqlTx('rollback')">Revertir</button>
-            <button class="btn btn-commit" onclick="finishSqlTx('commit')">Confirmar (COMMIT)</button>
-          </div>
-        </div>
-
-        <div class="sql-results">
-          <div class="sql-results-head">
-            <div class="sql-tabs" id="sqlResultTabs"></div>
-            <span class="sql-result-meta" id="sqlResultMeta"></span>
-            <button class="btn btn-ghost sql-csv" id="sqlCsvBtn" onclick="exportSqlCsv()" style="display:none">
-              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6"
-                stroke-linecap="round" stroke-linejoin="round">
-                <path d="M6 1v7M3 5l3 3 3-3M1 11h10" />
-              </svg>
-              CSV
-            </button>
-          </div>
-          <div class="sql-result-body" id="sqlResultBody">
-            <div class="sql-placeholder">Ejecuta una consulta con <kbd>Ctrl</kbd> + <kbd>Enter</kbd></div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <div class="overlay" id="auditOverlay" onclick="closeAuditDrawer()" aria-hidden="true"></div>
-
-  <aside class="drawer audit-drawer" id="auditDrawer" role="complementary" aria-label="Bitácora SQL">
+  <!-- Bitácora SQL -->
+  <aside class="drawer audit-drawer" id="auditDrawer" role="dialog" aria-modal="true" aria-labelledby="auditTitle">
     <div class="drawer-head">
-      <div>
-        <div class="drawer-title">Bitácora SQL</div>
+      <div class="drawer-heading">
+        <h2 class="drawer-title" id="auditTitle">Bitácora SQL</h2>
         <div class="drawer-sub" id="auditSub">—</div>
       </div>
-      <div class="drawer-acts">
-        <button class="btn-icon" onclick="closeAuditDrawer()" aria-label="Cerrar bitácora">
-          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round">
-            <path d="M1 1l12 12M13 1L1 13" />
-          </svg>
-        </button>
-      </div>
+      <button type="button" class="icon-btn" data-action="sql-audit-close" aria-label="Cerrar bitácora"><svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-close" /></svg></button>
     </div>
     <div class="audit-log" id="auditLog"></div>
   </aside>
 
-  <div class="overlay" id="drawerOverlay" onclick="closeDrawer()" aria-hidden="true"></div>
-
-  <aside class="drawer" id="errorDrawer" role="complementary" aria-label="Panel de errores">
+  <!-- Errores -->
+  <aside class="drawer" id="errorDrawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
     <div class="drawer-head">
-      <div>
-        <div class="drawer-title" id="drawerTitle">Errores</div>
+      <div class="drawer-heading">
+        <h2 class="drawer-title" id="drawerTitle">Errores</h2>
         <div class="drawer-sub" id="drawerSub">—</div>
       </div>
-      <div class="drawer-acts">
-        <select id="errFilter" class="form-input err-filter" onchange="loadDrawerErrors()" aria-label="Filtrar por servicio"></select>
-        <button class="btn btn-ghost" onclick="clearErrors()" id="clearErrBtn">Limpiar</button>
-        <button class="btn-icon" onclick="closeDrawer()" aria-label="Cerrar panel">
-          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round">
-            <path d="M1 1l12 12M13 1L1 13" />
-          </svg>
-        </button>
-      </div>
+      <select id="errFilter" class="input err-filter" data-change="errors-filter" aria-label="Filtrar por servicio"></select>
+      <button type="button" class="btn btn-danger btn-sm" id="clearErrBtn" data-action="errors-clear">Limpiar</button>
+      <button type="button" class="icon-btn" data-action="errors-close" aria-label="Cerrar panel"><svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-close" /></svg></button>
     </div>
-
-    <div class="err-log" id="errLog" role="log" aria-live="polite"></div>
-
-    <div class="err-empty" id="errEmpty">
-      <div class="err-empty-icon">
-        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-          <path d="M5 10l4 4 6-7" />
-        </svg>
-      </div>
-      <p>Sin errores registrados</p>
+    <div class="err-log" id="errLog" role="log" aria-live="polite" tabindex="0" aria-label="Errores capturados"></div>
+    <div class="empty-state" id="errEmpty" hidden>
+      <svg class="icon" width="32" height="32" aria-hidden="true"><use href="#i-check" /></svg>
+      <h3 class="empty-title">Sin errores registrados</h3>
     </div>
   </aside>
 
-  <div class="overlay" id="envOverlay" onclick="closeAppDetail()" aria-hidden="true"></div>
-
-  <aside class="drawer env-drawer" id="envDrawer" role="dialog" aria-label="Detalle de la aplicación">
+  <!-- Variables de entorno y auditoría -->
+  <aside class="drawer env-drawer" id="envDrawer" role="dialog" aria-modal="true" aria-labelledby="envTitle">
     <div class="drawer-head">
       <div class="env-head-main">
-        <div class="drawer-title" id="envTitle">—</div>
+        <h2 class="drawer-title" id="envTitle">—</h2>
         <div class="drawer-sub" id="envSub">—</div>
         <div class="env-tabs" role="tablist">
-          <button class="env-tab active" data-tab="vars" role="tab" aria-selected="true" onclick="setEnvTab('vars')">Variables de entorno</button>
-          <button class="env-tab" data-tab="audit" role="tab" aria-selected="false" onclick="setEnvTab('audit')">Auditoría</button>
+          <button type="button" class="env-tab active" data-tab="vars" role="tab" aria-selected="true" data-action="env-tab">Variables de entorno</button>
+          <button type="button" class="env-tab" data-tab="audit" role="tab" aria-selected="false" data-action="env-tab">Auditoría</button>
         </div>
       </div>
-      <div class="drawer-acts">
-        <button class="btn-icon" onclick="closeAppDetail()" aria-label="Cerrar detalle">
-          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round">
-            <path d="M1 1l12 12M13 1L1 13" />
-          </svg>
-        </button>
-      </div>
+      <button type="button" class="icon-btn" data-action="env-close" aria-label="Cerrar detalle"><svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-close" /></svg></button>
     </div>
     <div class="env-body" id="envVarsPane">
       <nav class="env-files" id="envFileList" aria-label="Archivos .env"></nav>
@@ -306,89 +188,36 @@
     </div>
   </aside>
 
-  <div class="modal-overlay env-modal-overlay" id="envConfirmOverlay" onclick="closeEnvConfirm(false)" aria-hidden="true"></div>
-  <div class="modal env-modal" id="envConfirmModal" role="dialog" aria-modal="true" aria-labelledby="envConfirmTitle">
-    <div class="modal-head">
-      <h2 class="modal-title" id="envConfirmTitle">Confirmar</h2>
-      <button class="btn-icon" onclick="closeEnvConfirm(false)" aria-label="Cerrar">
-        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round">
-            <path d="M1 1l12 12M13 1L1 13" />
-          </svg>
-      </button>
-    </div>
-    <div class="modal-form" id="envConfirmBody"></div>
-    <div class="modal-foot env-modal-foot">
-      <button type="button" class="btn btn-ghost" onclick="closeEnvConfirm(false)">Cancelar</button>
-      <button type="button" class="btn btn-primary" id="envConfirmOk" onclick="closeEnvConfirm(true)">Confirmar</button>
-    </div>
-  </div>
-
-  <div class="modal-overlay env-modal-overlay env-reauth-overlay" id="reauthOverlay" onclick="closeReauth(false)" aria-hidden="true"></div>
-  <div class="modal env-modal env-reauth" id="reauthModal" role="dialog" aria-modal="true" aria-labelledby="reauthTitle">
-    <div class="modal-head">
-      <h2 class="modal-title" id="reauthTitle">Confirma tu contraseña</h2>
-      <button class="btn-icon" onclick="closeReauth(false)" aria-label="Cancelar">
-        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round">
-            <path d="M1 1l12 12M13 1L1 13" />
-          </svg>
-      </button>
-    </div>
-    <form class="modal-form" onsubmit="submitReauth(event)" novalidate>
-      <p class="env-reauth-text">Para ver o modificar valores de variables de entorno confirma tu contraseña. La confirmación vale 5 minutos y cada acción queda en la auditoría (sin valores).</p>
-      <div class="form-group">
-        <label class="form-label" for="reauthPassword">Contraseña</label>
-        <input type="password" id="reauthPassword" class="form-input" autocomplete="current-password" required />
-        <span class="env-reauth-error" id="reauthError" role="alert"></span>
-      </div>
-      <div class="modal-foot env-modal-foot">
-        <button type="button" class="btn btn-ghost" onclick="closeReauth(false)">Cancelar</button>
-        <button type="submit" class="btn btn-primary" id="reauthSubmit">Confirmar</button>
-      </div>
-    </form>
-  </div>
-
-  <div class="modal-overlay" id="modalOverlay" onclick="closeAppModal()" aria-hidden="true"></div>
-
+  <!-- Agregar / editar proyecto -->
   <div class="modal modal-wide" id="appModal" role="dialog" aria-modal="true" aria-labelledby="modalTitleText">
     <div class="modal-head">
-      <h2 class="modal-title" id="modalTitleText">Agregar Aplicación</h2>
-      <button class="btn-icon" onclick="closeAppModal()" aria-label="Cerrar modal">
-        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2"
-          stroke-linecap="round">
-          <path d="M1 1l12 12M13 1L1 13" />
-        </svg>
-      </button>
+      <h2 class="modal-title" id="modalTitleText">Agregar proyecto</h2>
+      <button type="button" class="icon-btn" data-action="app-cancel" aria-label="Cerrar"><svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-close" /></svg></button>
     </div>
-    <form class="modal-form" id="appForm" onsubmit="submitAppForm(event)" novalidate>
+    <form class="modal-body" id="appForm" data-submit="app-save" novalidate>
       <input type="hidden" id="formAppId" />
-      <div class="form-group">
-        <label class="form-label" for="inputPath">Ruta absoluta del proyecto</label>
-        <div class="input-with-btn">
-          <input type="text" id="inputPath" class="form-input" placeholder="C:\apps\mi-app" autocomplete="off" required />
-          <button type="button" class="btn btn-ghost" id="detectBtn" onclick="detectProject()">
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6"
-              stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="5" cy="5" r="3.5" />
-              <path d="M7.6 7.6L11 11" />
-            </svg>
-            Detectar
-          </button>
+      <div class="field">
+        <label class="field-label" for="inputPath">Ruta absoluta del proyecto <span class="field-req">*</span></label>
+        <div class="input-row">
+          <input type="text" id="inputPath" class="input mono" placeholder="C:\apps\mi-app" autocomplete="off" required
+            aria-describedby="errPath" data-input="app-field" />
+          <button type="button" class="btn btn-ghost" id="detectBtn" data-action="app-detect"><svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-search" /></svg><span id="detectLabel">Detectar</span></button>
         </div>
+        <span class="field-error" id="errPath" hidden><svg class="icon" width="12" height="12" aria-hidden="true"><use href="#i-x-circle" /></svg><span>Escribe la ruta del proyecto</span></span>
       </div>
 
-      <div class="form-warnings" id="formWarnings" role="status" style="display:none"></div>
+      <div class="form-warnings" id="formWarnings" role="status" hidden></div>
 
-      <div class="form-row">
-        <div class="form-group">
-          <label class="form-label" for="inputName">Nombre de la aplicación</label>
-          <input type="text" id="inputName" class="form-input" placeholder="Ej. Gestión de Comedor" autocomplete="off"
-            required />
+      <div class="field-row">
+        <div class="field">
+          <label class="field-label" for="inputName">Nombre <span class="field-req">*</span></label>
+          <input type="text" id="inputName" class="input" placeholder="Ej. Gestión de Comedor" autocomplete="off" required
+            aria-describedby="errName" data-input="app-field" />
+          <span class="field-error" id="errName" hidden><svg class="icon" width="12" height="12" aria-hidden="true"><use href="#i-x-circle" /></svg><span>Escribe un nombre</span></span>
         </div>
-        <div class="form-group">
-          <label class="form-label" for="inputStack">Tipo de proyecto</label>
-          <select id="inputStack" class="form-input" onchange="renderStackFields()">
+        <div class="field">
+          <label class="field-label" for="inputStack">Tipo de proyecto</label>
+          <select id="inputStack" class="input" data-change="app-stack">
             <option value="nextjs">Next.js</option>
             <option value="nextjs+fastapi">Next.js + FastAPI</option>
             <option value="nextjs+flask">Next.js + Flask</option>
@@ -399,20 +228,20 @@
         </div>
       </div>
 
-      <fieldset class="svc-fieldset" id="webFields">
-        <legend class="svc-legend"><span class="svc-legend-icon" id="webLegendIcon"></span>Frontend · Next.js</legend>
-        <div class="form-row form-row-3">
-          <div class="form-group">
-            <label class="form-label" for="webCwd">Carpeta</label>
-            <input type="text" id="webCwd" class="form-input" placeholder="." autocomplete="off" />
+      <fieldset class="form-section" id="webFields">
+        <legend><svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-nextjs" /></svg>Frontend · Next.js</legend>
+        <div class="field-row field-row-3">
+          <div class="field">
+            <label class="field-label" for="webCwd">Carpeta</label>
+            <input type="text" id="webCwd" class="input mono" placeholder="." autocomplete="off" />
           </div>
-          <div class="form-group">
-            <label class="form-label" for="webPort">Puerto</label>
-            <input type="number" id="webPort" class="form-input" placeholder="4551" min="1024" max="65535" />
+          <div class="field">
+            <label class="field-label" for="webPort">Puerto</label>
+            <input type="number" id="webPort" class="input mono" placeholder="4551" min="1024" max="65535" />
           </div>
-          <div class="form-group">
-            <label class="form-label" for="webPm">Gestor de paquetes</label>
-            <select id="webPm" class="form-input">
+          <div class="field">
+            <label class="field-label" for="webPm">Gestor de paquetes</label>
+            <select id="webPm" class="input">
               <option value="npm">npm</option>
               <option value="pnpm">pnpm</option>
             </select>
@@ -420,49 +249,79 @@
         </div>
       </fieldset>
 
-      <fieldset class="svc-fieldset" id="apiFields">
-        <legend class="svc-legend"><span class="svc-legend-icon" id="apiLegendIcon"></span><span id="apiLegendText">Backend</span></legend>
-        <div class="form-row">
-          <div class="form-group">
-            <label class="form-label" for="apiCwd">Carpeta</label>
-            <input type="text" id="apiCwd" class="form-input" placeholder="backend" autocomplete="off" />
+      <fieldset class="form-section" id="apiFields">
+        <legend><span class="legend-icon" id="apiLegendIcon"></span><span id="apiLegendText">Backend</span></legend>
+        <div class="field-row">
+          <div class="field">
+            <label class="field-label" for="apiCwd">Carpeta</label>
+            <input type="text" id="apiCwd" class="input mono" placeholder="backend" autocomplete="off" />
           </div>
-          <div class="form-group">
-            <label class="form-label" for="apiPort">Puerto</label>
-            <input type="number" id="apiPort" class="form-input" placeholder="4552" min="1024" max="65535" />
+          <div class="field">
+            <label class="field-label" for="apiPort">Puerto</label>
+            <input type="number" id="apiPort" class="input mono" placeholder="4552" min="1024" max="65535" />
           </div>
         </div>
-        <div class="form-group">
-          <label class="form-label" for="apiEntry">Punto de entrada</label>
-          <input type="text" id="apiEntry" class="form-input mono" placeholder="main:app" autocomplete="off" />
-          <span class="form-hint" id="apiEntryHint">modulo:objeto o modulo:funcion()</span>
+        <div class="field">
+          <label class="field-label" for="apiEntry">Punto de entrada</label>
+          <input type="text" id="apiEntry" class="input mono" placeholder="main:app" autocomplete="off" aria-describedby="apiEntryHint" />
+          <span class="field-help" id="apiEntryHint">modulo:objeto o modulo:funcion()</span>
         </div>
-        <div class="form-group">
-          <label class="form-label" for="apiPython">Intérprete Python (opcional)</label>
-          <input type="text" id="apiPython" class="form-input mono" autocomplete="off"
+        <div class="field">
+          <label class="field-label" for="apiPython">Intérprete Python (opcional)</label>
+          <input type="text" id="apiPython" class="input mono" autocomplete="off"
             placeholder="Autodetectar: .venv, venv o env de la carpeta" />
         </div>
-        <div class="form-group">
-          <label class="form-label" for="apiEnvFiles">Archivos .env que se inyectan (opcional)</label>
-          <input type="text" id="apiEnvFiles" class="form-input mono" autocomplete="off" placeholder=".env.local, .env" />
-          <span class="form-hint">En orden de precedencia: el primero gana. Vacío = .env.local, .env</span>
+        <div class="field">
+          <label class="field-label" for="apiEnvFiles">Archivos .env que se inyectan (opcional)</label>
+          <input type="text" id="apiEnvFiles" class="input mono" autocomplete="off" placeholder=".env.local, .env" aria-describedby="apiEnvHint" />
+          <span class="field-help" id="apiEnvHint">En orden de precedencia: el primero gana. Vacío = .env.local, .env</span>
         </div>
       </fieldset>
 
       <div class="modal-foot">
-        <button type="button" class="btn btn-ghost" onclick="closeAppModal()">Cancelar</button>
+        <button type="button" class="btn btn-ghost" data-action="app-cancel">Cancelar</button>
         <button type="submit" class="btn btn-primary" id="appSubmitBtn">Agregar</button>
       </div>
     </form>
   </div>
 
-  <div class="toasts" id="toastContainer" aria-live="assertive" aria-atomic="true"></div>
+  <!-- Confirmación compartida -->
+  <div class="modal" id="confirmModal" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmBody">
+    <form class="modal-body" data-submit="confirm-submit" novalidate>
+      <h2 class="modal-title" id="confirmTitle">Confirmar</h2>
+      <div class="confirm-body" id="confirmBody"></div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" id="confirmCancel" data-action="confirm-cancel">Cancelar</button>
+        <button type="submit" class="btn btn-primary" id="confirmOk">Confirmar</button>
+      </div>
+    </form>
+  </div>
 
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/sql/sql.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/sql-hint.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/matchbrackets.min.js"></script>
+  <!-- Confirmación de contraseña -->
+  <div class="modal" id="reauthModal" role="dialog" aria-modal="true" aria-labelledby="reauthTitle">
+    <form class="modal-body" data-submit="reauth-submit" novalidate>
+      <h2 class="modal-title" id="reauthTitle">Confirma tu contraseña</h2>
+      <p class="confirm-body">Para ver o modificar valores de variables de entorno confirma tu contraseña. La confirmación vale 5 minutos y cada acción queda en la auditoría (sin valores).</p>
+      <div class="field">
+        <label class="field-label" for="reauthPassword">Contraseña</label>
+        <input type="password" id="reauthPassword" class="input" autocomplete="current-password" required aria-describedby="reauthError" />
+        <span class="field-error" id="reauthError" role="alert"></span>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" data-action="reauth-cancel">Cancelar</button>
+        <button type="submit" class="btn btn-primary" id="reauthSubmit">Confirmar</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="toasts" id="toastContainer"></div>
+
+  <script src="/vendor/codemirror/lib/codemirror.js"></script>
+  <script src="/vendor/codemirror/mode/sql/sql.js"></script>
+  <script src="/vendor/codemirror/addon/hint/show-hint.js"></script>
+  <script src="/vendor/codemirror/addon/hint/sql-hint.js"></script>
+  <script src="/vendor/codemirror/addon/edit/matchbrackets.js"></script>
+  <script src="/js/ui.js"></script>
   <script src="app.js"></script>
   <script src="sql.js"></script>
   <script src="env.js"></script>

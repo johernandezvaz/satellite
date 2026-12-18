@@ -12,12 +12,7 @@ let sqlRunning = false;
 
 
 function openSqlView() {
-  document.querySelector('.stats-wrap').style.display = 'none';
-  document.querySelector('.main').style.display = 'none';
-  document.getElementById('sqlView').style.display = 'block';
-  document.getElementById('addAppBtn').style.display = 'none';
-  document.getElementById('sqlBtn').style.display = 'none';
-  document.getElementById('panelBtn').style.display = 'inline-flex';
+  showView('sql');
   initSqlEditor();
   populateSqlApps();
   sqlEditor?.refresh?.();
@@ -27,14 +22,10 @@ function openSqlView() {
 function closeSqlView() {
   if (sqlPending) {
     toast('Confirma o revierte la transacción abierta antes de salir', 'warning');
-    return;
+    return false;
   }
-  document.querySelector('.stats-wrap').style.display = '';
-  document.querySelector('.main').style.display = '';
-  document.getElementById('sqlView').style.display = 'none';
-  document.getElementById('addAppBtn').style.display = '';
-  document.getElementById('sqlBtn').style.display = '';
-  document.getElementById('panelBtn').style.display = 'none';
+  showView('panel');
+  return true;
 }
 
 
@@ -67,7 +58,7 @@ function initSqlEditor() {
       setTables: t => { cm.setOption('hintOptions', { completeSingle: false, tables: t }); },
     };
   } else {
-    // Sin CDN: textarea simple
+    // Si CodeMirror no carga: textarea simple
     textarea.addEventListener('keydown', e => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runSql(); }
     });
@@ -98,7 +89,7 @@ function populateSqlApps() {
   const apps = Object.values(appsMap);
   const current = sqlAppId;
 
-  select.innerHTML = '<option value="">Selecciona una app...</option>' + apps.map(a => {
+  select.innerHTML = '<option value="">Selecciona un proyecto...</option>' + apps.map(a => {
     const isPg = a.database?.type === 'PostgreSQL';
     const label = isPg ? `${a.name} · ${a.database.name}` : `${a.name} · ${a.database?.type || 'Sin BD'} (no soportada)`;
     return `<option value="${esc(a.id)}" ${isPg ? '' : 'disabled'}>${esc(label)}</option>`;
@@ -109,7 +100,7 @@ function populateSqlApps() {
 
 async function selectSqlApp(id) {
   if (sqlPending) {
-    toast('Confirma o revierte la transacción abierta antes de cambiar de app', 'warning');
+    toast('Confirma o revierte la transacción abierta antes de cambiar de proyecto', 'warning');
     document.getElementById('sqlApp').value = sqlAppId || '';
     return;
   }
@@ -127,7 +118,7 @@ async function loadSqlSchema() {
   sqlSchema = [];
 
   if (!sqlAppId) {
-    list.innerHTML = '<div class="sql-side-empty">Selecciona una app para ver sus tablas</div>';
+    list.innerHTML = '<div class="sql-side-empty">Selecciona un proyecto para ver sus tablas</div>';
     sub.textContent = '—';
     return;
   }
@@ -203,7 +194,7 @@ function setSqlMode(mode) {
   if (mode === sqlMode) return;
   if (mode === 'write') {
     const app = appsMap[sqlAppId];
-    if (!app) { toast('Selecciona una app primero', 'warning'); return; }
+    if (!app) { toast('Selecciona un proyecto primero', 'warning'); return; }
     const ok = confirm(
       `Activar MODO ESCRITURA sobre "${app.database?.name}" (${app.name})?\n\n` +
       'Las consultas podrán modificar datos. Cada ejecución queda en una transacción ' +
@@ -220,7 +211,7 @@ function setSqlMode(mode) {
 
 async function runSql(confirmDangerous) {
   if (sqlRunning || sqlPending) return;
-  if (!sqlAppId) { toast('Selecciona una app', 'warning'); return; }
+  if (!sqlAppId) { toast('Selecciona un proyecto', 'warning'); return; }
 
   const sql = (sqlEditor.getSelection() || sqlEditor.getValue()).trim();
   if (!sql) { toast('Escribe una consulta', 'warning'); return; }
@@ -262,7 +253,7 @@ function setSqlRunning(running) {
   btn.disabled = running;
   document.getElementById('sqlRunIcon').innerHTML = running
     ? '<span class="spinner"></span>'
-    : '<svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor"><path d="M2 1.5l7 4-7 4V1.5z"/></svg>';
+    : icon('play');
 }
 
 
@@ -398,8 +389,7 @@ const AUDIT_STATUS = {
 };
 
 async function openAuditDrawer() {
-  document.getElementById('auditOverlay').style.display = 'block';
-  document.getElementById('auditDrawer').classList.add('open');
+  openLayer($('auditDrawer'), { close: closeAuditDrawer });
   const log = document.getElementById('auditLog');
   log.innerHTML = '<div class="sql-side-empty"><span class="spinner"></span></div>';
 
@@ -407,7 +397,7 @@ async function openAuditDrawer() {
   const r = await api('GET', `/api/sql/audit${qs}`);
   if (!r) return;
   document.getElementById('auditSub').textContent =
-    `${sqlAppId ? appsMap[sqlAppId]?.name || sqlAppId : 'Todas las apps'} · ${r.entries?.length || 0} registros`;
+    `${sqlAppId ? appsMap[sqlAppId]?.name || sqlAppId : 'Todos los proyectos'} · ${r.entries?.length || 0} registros`;
 
   if (!r.success || r.entries.length === 0) {
     log.innerHTML = `<div class="sql-side-empty">${esc(r.message || 'Sin registros')}</div>`;
@@ -435,12 +425,19 @@ async function openAuditDrawer() {
 }
 
 function closeAuditDrawer() {
-  document.getElementById('auditOverlay').style.display = 'none';
-  document.getElementById('auditDrawer').classList.remove('open');
+  closeLayer($('auditDrawer'));
 }
 
-document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') closeAuditDrawer();
+registerActions({
+  'sql-app': el => selectSqlApp(el.value),
+  'sql-mode': el => setSqlMode(el.dataset.mode),
+  'sql-run': () => runSql(),
+  'sql-filter': () => renderSqlSchema(),
+  'sql-commit': () => finishSqlTx('commit'),
+  'sql-rollback': () => finishSqlTx('rollback'),
+  'sql-csv': () => exportSqlCsv(),
+  'sql-audit': () => openAuditDrawer(),
+  'sql-audit-close': () => closeAuditDrawer(),
 });
 
 window.addEventListener('beforeunload', e => {

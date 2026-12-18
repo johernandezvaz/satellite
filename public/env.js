@@ -4,20 +4,20 @@
 // Los valores nunca llegan por defecto: solo se revelan uno por uno tras confirmar la contraseña.
 
 const ENV_ICONS = {
-  key: `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4" cy="8" r="2.6"/><path d="M5.9 6.1L10.5 1.5M8.5 3.5l1.5 1.5M7.3 4.7l1.2 1.2"/></svg>`,
-  eye: `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 7s2.2-4.2 6-4.2S13 7 13 7s-2.2 4.2-6 4.2S1 7 1 7z"/><circle cx="7" cy="7" r="1.8"/></svg>`,
-  eyeOff: `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 2l10 10M5.6 3A6 6 0 017 2.8C10.8 2.8 13 7 13 7a9.6 9.6 0 01-1.7 2.2M9.2 10.6A6 6 0 017 11.2C3.2 11.2 1 7 1 7a9.7 9.7 0 012.4-2.8"/><path d="M5.8 5.8a1.8 1.8 0 002.4 2.4"/></svg>`,
-  edit: `<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 1.8l2.7 2.7L4.4 11.3H1.7V8.6z"/></svg>`,
-  rename: `<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 4h7M1.5 9h4M10 2v9M8.5 2h3M8.5 11h3"/></svg>`,
-  trash: `<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 3.2h10M5 3.2V1.7h3v1.5M3 3.2l.6 8.1h5.8l.6-8.1"/></svg>`,
-  undo: `<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2L1.5 4.5 4 7"/><path d="M1.5 4.5h6.2a3.3 3.3 0 010 6.6H5"/></svg>`,
-  plus: `<svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M5.5 1v9M1 5.5h9"/></svg>`,
-  file: `<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 1h5l3 3v8h-8z"/><path d="M7.5 1v3h3"/></svg>`,
-  history: `<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.6 6.5a4.9 4.9 0 101.4-3.4"/><path d="M1.5 1.5v2.2h2.2M6.5 4v2.7l1.8 1.1"/></svg>`,
-  code: `<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.3 3.3L1.2 6.5l3.1 3.2M8.7 3.3l3.1 3.2-3.1 3.2"/></svg>`,
-  lock: `<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="8" width="11" height="8" rx="1.5"/><path d="M6 8V5.5a3 3 0 016 0V8"/></svg>`,
-  restart: `<svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2A5.5 5.5 0 102.5 7.5"/><path d="M2.5 5V8H5.5"/></svg>`,
-  close: `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M1 1l12 12M13 1L1 13"/></svg>`,
+  key: icon('key', 12),
+  eye: icon('eye'),
+  eyeOff: icon('eye-off'),
+  edit: icon('edit'),
+  rename: icon('rename'),
+  trash: icon('trash'),
+  undo: icon('undo'),
+  plus: icon('plus', 12),
+  file: icon('file'),
+  history: icon('history'),
+  code: icon('code'),
+  lock: icon('lock', 20),
+  restart: icon('restart', 12),
+  close: icon('close'),
 };
 
 const ENV_ACTION_LABELS = {
@@ -77,21 +77,17 @@ function ensureReauth() {
     reauthResolver = resolve;
     $('reauthPassword').value = '';
     $('reauthError').textContent = '';
-    $('reauthOverlay').style.display = 'block';
-    $('reauthModal').classList.add('open');
-    setTimeout(() => $('reauthPassword').focus(), 50);
+    openLayer($('reauthModal'), { close: () => closeReauth(false), focus: $('reauthPassword') });
   });
 }
 
 function closeReauth(ok) {
-  $('reauthOverlay').style.display = 'none';
-  $('reauthModal').classList.remove('open');
+  closeLayer($('reauthModal'));
   $('reauthPassword').value = '';
   if (reauthResolver) { const r = reauthResolver; reauthResolver = null; r(ok); }
 }
 
-async function submitReauth(e) {
-  e.preventDefault();
+async function submitReauth() {
   const password = $('reauthPassword').value;
   if (!password) return;
   const btn = $('reauthSubmit');
@@ -108,30 +104,6 @@ async function submitReauth(e) {
   }
 }
 
-// ── Confirmación genérica ──
-
-let confirmResolver = null;
-
-function envConfirm({ title, html, confirmLabel = 'Confirmar', danger = false }) {
-  return new Promise((resolve) => {
-    confirmResolver = resolve;
-    $('envConfirmTitle').textContent = title;
-    $('envConfirmBody').innerHTML = html;
-    const btn = $('envConfirmOk');
-    btn.textContent = confirmLabel;
-    btn.className = `btn ${danger ? 'btn-stop' : 'btn-primary'}`;
-    $('envConfirmOverlay').style.display = 'block';
-    $('envConfirmModal').classList.add('open');
-    setTimeout(() => btn.focus(), 50);
-  });
-}
-
-function closeEnvConfirm(ok) {
-  $('envConfirmOverlay').style.display = 'none';
-  $('envConfirmModal').classList.remove('open');
-  if (confirmResolver) { const r = confirmResolver; confirmResolver = null; r(ok); }
-}
-
 // ── Abrir / cerrar ──
 
 function openAppDetail(id, tab = 'vars') {
@@ -143,23 +115,23 @@ function openAppDetail(id, tab = 'vars') {
   });
   $('envTitle').textContent = app.name;
   $('envSub').textContent = `${STACK_LABELS[app.stack] || app.stack} · ${app.path}`;
-  $('envOverlay').style.display = 'block';
-  $('envDrawer').classList.add('open');
+  openLayer($('envDrawer'), {
+    close: () => (envState.editing ? envCancelEdit() : closeAppDetail()),
+  });
   setEnvTab(tab);
 }
 
 async function closeAppDetail(force = false) {
   if (!envState.appId) return;
   if (!force && envState.pending.length) {
-    const ok = await envConfirm({
+    const ok = await confirmDialog({
       title: 'Descartar cambios',
       html: `<p>Hay ${envState.pending.length} cambio(s) sin guardar en <b>${esc(envState.file)}</b>. ¿Cerrar y descartarlos?</p>`,
       confirmLabel: 'Descartar y cerrar', danger: true,
     });
     if (!ok) return;
   }
-  $('envOverlay').style.display = 'none';
-  $('envDrawer').classList.remove('open');
+  closeLayer($('envDrawer'));
   envState.appId = null;
   envState.revealed = {};
   envState.raw = null;
@@ -245,7 +217,7 @@ function renderEnvFileList() {
 
 async function selectEnvFile(file) {
   if (file !== envState.file && envState.pending.length) {
-    const ok = await envConfirm({
+    const ok = await confirmDialog({
       title: 'Descartar cambios',
       html: `<p>Hay ${envState.pending.length} cambio(s) sin guardar en <b>${esc(envState.file)}</b>. ¿Cambiar de archivo y descartarlos?</p>`,
       confirmLabel: 'Descartar', danger: true,
@@ -311,18 +283,18 @@ function renderEnvEditor() {
 
   const banners = [];
   if (meta?.notIgnoredWarning) {
-    banners.push(`<div class="env-banner env-banner-warn">${TOAST_ICONS.warning}<span>Este archivo tiene valores y <b>git no lo ignora</b>: agrégalo a <code>.gitignore</code> para no subir secretos al repositorio.</span></div>`);
+    banners.push(`<div class="env-banner env-banner-warn">${icon('alert')}<span>Este archivo tiene valores y <b>git no lo ignora</b>: agrégalo a <code>.gitignore</code> para no subir secretos al repositorio.</span></div>`);
   }
   if (!c.editable) {
-    banners.push(`<div class="env-banner env-banner-warn">${TOAST_ICONS.warning}<span>El archivo no es UTF-8 válido: Satellite no lo edita para no dañarlo.</span></div>`);
+    banners.push(`<div class="env-banner env-banner-warn">${icon('alert')}<span>El archivo no es UTF-8 válido: Satellite no lo edita para no dañarlo.</span></div>`);
   }
   const n = envState.notices;
   if (n?.restartRequired?.length) {
-    banners.push(`<div class="env-banner env-banner-info">${ICON_INFO}<span>Requiere reinicio para aplicar los cambios.</span>
-      <span class="env-banner-acts">${n.restartRequired.map(role => `<button class="btn btn-restart env-mini" onclick="envRestart('${esc(role)}')">${ENV_ICONS.restart} Reiniciar ${esc(serviceLabel(role))}</button>`).join('')}</span></div>`);
+    banners.push(`<div class="env-banner env-banner-info">${icon('info')}<span>Requiere reinicio para aplicar los cambios.</span>
+      <span class="env-banner-acts">${n.restartRequired.map(role => `<button class="btn btn-ghost btn-sm env-mini" onclick="envRestart('${esc(role)}')">${ENV_ICONS.restart} Reiniciar ${esc(serviceLabel(role))}</button>`).join('')}</span></div>`);
   }
   if (n?.rebuildRequired) {
-    banners.push(`<div class="env-banner env-banner-warn">${TOAST_ICONS.warning}<span>Cambió una variable <code>NEXT_PUBLIC_*</code>: Next.js la incrusta al compilar, así que requiere reconstruir (build), no solo reiniciar.</span></div>`);
+    banners.push(`<div class="env-banner env-banner-warn">${icon('alert')}<span>Cambió una variable <code>NEXT_PUBLIC_*</code>: Next.js la incrusta al compilar, así que requiere reconstruir (build), no solo reiniciar.</span></div>`);
   }
   if (c.template && (c.template.missing.length || c.template.extra.length)) {
     const missing = c.template.missing.filter(k => !envState.pending.some(p => p.op === 'set' && p.key === k));
@@ -341,8 +313,8 @@ function renderEnvEditor() {
         <div class="env-file-badges">${loaded}</div>
       </div>
       <div class="env-editor-acts">
-        <button class="btn btn-ghost env-mini ${envState.backupsOpen ? 'active' : ''}" onclick="toggleEnvBackups()">${ENV_ICONS.history} Respaldos</button>
-        <button class="btn btn-ghost env-mini" onclick="openEnvRaw()" ${c.editable ? '' : 'disabled'}>${ENV_ICONS.code} Texto crudo</button>
+        <button class="btn btn-ghost btn-sm env-mini ${envState.backupsOpen ? 'active' : ''}" onclick="toggleEnvBackups()">${ENV_ICONS.history} Respaldos</button>
+        <button class="btn btn-ghost btn-sm env-mini" onclick="openEnvRaw()" ${c.editable ? '' : 'disabled'}>${ENV_ICONS.code} Texto crudo</button>
       </div>
     </div>`;
 
@@ -369,24 +341,24 @@ function renderEnvEditor() {
       <td class="env-key"><span class="env-key-text">${esc(p.key)}</span><span class="env-badge env-badge-ok">nueva</span></td>
       <td class="env-val"><span class="env-mask">${p.value === '' ? '<span class="env-muted">(vacío)</span>' : '••••••'}</span></td>
       <td class="env-line">—</td>
-      <td class="env-acts"><button class="btn-icon" title="Quitar" aria-label="Quitar ${esc(p.key)}" onclick="envUndo('${esc(p.key)}')">${ENV_ICONS.undo}</button></td>
+      <td class="env-acts"><button class="icon-btn icon-btn-sm" title="Quitar" aria-label="Quitar ${esc(p.key)}" onclick="envUndo('${esc(p.key)}')">${ENV_ICONS.undo}</button></td>
     </tr>`).join('');
   const addForm = envState.editing?.add ? `
     <tr class="env-row env-row-edit">
-      <td class="env-key"><input id="envNewKey" class="form-input mono env-input" placeholder="NUEVA_CLAVE"
+      <td class="env-key"><input id="envNewKey" class="input mono env-input" placeholder="NUEVA_CLAVE"
         onkeydown="if(event.key==='Enter')envConfirmAdd();if(event.key==='Escape')envCancelEdit()" autocomplete="off" spellcheck="false" value="${esc(envState.editing.key || '')}"></td>
-      <td class="env-val"><input id="envNewVal" class="form-input mono env-input" placeholder="valor" autocomplete="off" spellcheck="false" type="password"
+      <td class="env-val"><input id="envNewVal" class="input mono env-input" placeholder="valor" autocomplete="off" spellcheck="false" type="password"
         onkeydown="if(event.key==='Enter')envConfirmAdd();if(event.key==='Escape')envCancelEdit()"></td>
       <td class="env-line">—</td>
-      <td class="env-acts"><button class="btn btn-primary env-mini" onclick="envConfirmAdd()">Agregar</button><button class="btn-icon" title="Cancelar" onclick="envCancelEdit()">${ENV_ICONS.close}</button></td>
+      <td class="env-acts"><button class="btn btn-primary btn-sm env-mini" onclick="envConfirmAdd()">Agregar</button><button class="icon-btn icon-btn-sm" title="Cancelar" onclick="envCancelEdit()">${ENV_ICONS.close}</button></td>
     </tr>` : '';
 
   const pendingBar = envState.pending.length ? `
     <div class="env-pending">
       <span><b>${envState.pending.length}</b> cambio(s) sin guardar</span>
       <span class="env-pending-acts">
-        <button class="btn btn-ghost env-mini" onclick="envDiscard()">Descartar</button>
-        <button class="btn btn-primary env-mini" onclick="envSave()">Guardar</button>
+        <button class="btn btn-ghost btn-sm env-mini" onclick="envDiscard()">Descartar</button>
+        <button class="btn btn-primary btn-sm env-mini" onclick="envSave()">Guardar</button>
       </span>
     </div>` : '';
 
@@ -399,7 +371,7 @@ function renderEnvEditor() {
       ${!c.variables.length && !adds.length && !addForm ? '<div class="env-muted env-pad">El archivo no tiene variables.</div>' : ''}
     </div>
     <div class="env-table-foot">
-      <button class="btn btn-ghost env-mini" onclick="envStartAdd()" ${c.editable ? '' : 'disabled'}>${ENV_ICONS.plus} Agregar variable</button>
+      <button class="btn btn-ghost btn-sm env-mini" onclick="envStartAdd()" ${c.editable ? '' : 'disabled'}>${ENV_ICONS.plus} Agregar variable</button>
     </div>
     ${pendingBar}
     ${envState.backupsOpen ? '<div class="env-backups" id="envBackups"></div>' : ''}`;
@@ -423,7 +395,7 @@ function envRowHTML(v) {
 
   let valueHTML;
   if (editingVal) {
-    valueHTML = `<input id="envEditInput" class="form-input mono env-input" type="${revealed !== undefined || v.value !== undefined ? 'text' : 'password'}" autocomplete="off" spellcheck="false"
+    valueHTML = `<input id="envEditInput" class="input mono env-input" type="${revealed !== undefined || v.value !== undefined ? 'text' : 'password'}" autocomplete="off" spellcheck="false"
       placeholder="Nuevo valor" value="${esc(p.set ? '' : (revealed ?? v.value ?? ''))}"
       onkeydown="if(event.key==='Enter')envConfirmEdit();if(event.key==='Escape')envCancelEdit()">`;
   } else if (p.del) {
@@ -446,7 +418,7 @@ function envRowHTML(v) {
   if (p.ren) notes.push(`<span class="env-badge env-badge-ok">se renombra a ${esc(p.ren.newKey)}</span>`);
 
   const keyHTML = editingKey
-    ? `<input id="envEditInput" class="form-input mono env-input" value="${k}" autocomplete="off" spellcheck="false"
+    ? `<input id="envEditInput" class="input mono env-input" value="${k}" autocomplete="off" spellcheck="false"
         onkeydown="if(event.key==='Enter')envConfirmEdit();if(event.key==='Escape')envCancelEdit()">`
     : `<span class="env-key-text">${k}</span>`;
 
@@ -454,18 +426,18 @@ function envRowHTML(v) {
   const hasPending = p.set || p.del || p.ren;
   let acts;
   if (editingVal || editingKey) {
-    acts = `<button class="btn btn-primary env-mini" onclick="envConfirmEdit()">Aceptar</button><button class="btn-icon" title="Cancelar" onclick="envCancelEdit()">${ENV_ICONS.close}</button>`;
+    acts = `<button class="btn btn-primary btn-sm env-mini" onclick="envConfirmEdit()">Aceptar</button><button class="icon-btn icon-btn-sm" title="Cancelar" onclick="envCancelEdit()">${ENV_ICONS.close}</button>`;
   } else {
     const eye = v.value === undefined
       ? (revealed !== undefined
-        ? `<button class="btn-icon" title="Ocultar" aria-label="Ocultar ${k}" onclick="envHide('${k}', ${v.line})">${ENV_ICONS.eyeOff}</button>`
-        : `<button class="btn-icon" title="Revelar (pide contraseña)" aria-label="Revelar ${k}" onclick="envReveal('${k}', ${v.line})">${ENV_ICONS.eye}</button>`)
+        ? `<button class="icon-btn icon-btn-sm" title="Ocultar" aria-label="Ocultar ${k}" onclick="envHide('${k}', ${v.line})">${ENV_ICONS.eyeOff}</button>`
+        : `<button class="icon-btn icon-btn-sm" title="Revelar (pide contraseña)" aria-label="Revelar ${k}" onclick="envReveal('${k}', ${v.line})">${ENV_ICONS.eye}</button>`)
       : '';
     acts = `${eye}
-      ${canEdit && !p.del ? `<button class="btn-icon" title="Editar valor" aria-label="Editar ${k}" onclick="envStartEdit('${k}', 'value')">${ENV_ICONS.edit}</button>` : ''}
-      ${canEdit && !p.del ? `<button class="btn-icon" title="Renombrar" aria-label="Renombrar ${k}" onclick="envStartEdit('${k}', 'key')">${ENV_ICONS.rename}</button>` : ''}
-      ${canEdit && !p.del ? `<button class="btn-icon env-del" title="Eliminar" aria-label="Eliminar ${k}" onclick="envDelete('${k}')">${ENV_ICONS.trash}</button>` : ''}
-      ${hasPending && v.effective ? `<button class="btn-icon" title="Deshacer" aria-label="Deshacer cambios de ${k}" onclick="envUndo('${k}')">${ENV_ICONS.undo}</button>` : ''}`;
+      ${canEdit && !p.del ? `<button class="icon-btn icon-btn-sm" title="Editar valor" aria-label="Editar ${k}" onclick="envStartEdit('${k}', 'value')">${ENV_ICONS.edit}</button>` : ''}
+      ${canEdit && !p.del ? `<button class="icon-btn icon-btn-sm" title="Renombrar" aria-label="Renombrar ${k}" onclick="envStartEdit('${k}', 'key')">${ENV_ICONS.rename}</button>` : ''}
+      ${canEdit && !p.del ? `<button class="icon-btn icon-btn-sm env-del" title="Eliminar" aria-label="Eliminar ${k}" onclick="envDelete('${k}')">${ENV_ICONS.trash}</button>` : ''}
+      ${hasPending && v.effective ? `<button class="icon-btn icon-btn-sm" title="Deshacer" aria-label="Deshacer cambios de ${k}" onclick="envUndo('${k}')">${ENV_ICONS.undo}</button>` : ''}`;
   }
 
   return `
@@ -595,7 +567,7 @@ async function envSave() {
   const { appId, file, content } = envState;
   if (!envState.pending.length) return;
   const changes = envState.pending.map(ch => ({ ...ch }));
-  const ok = await envConfirm({
+  const ok = await confirmDialog({
     title: `Guardar cambios en ${file}`,
     html: `<p>Se aplicarán estos cambios (los valores no se muestran):</p>
       <ul class="env-summary">${changes.map(ch => `<li>${changeSummary(ch)}</li>`).join('')}</ul>
@@ -696,14 +668,14 @@ function renderEnvBackups() {
       <li class="env-backup">
         <span>${esc(fmtDateTime(b.createdAt))}</span>
         <span class="env-muted">${fmtBytes(b.size)}</span>
-        <button class="btn btn-ghost env-mini" onclick="restoreEnvBackup('${esc(b.id)}')">Restaurar</button>
+        <button class="btn btn-ghost btn-sm env-mini" onclick="restoreEnvBackup('${esc(b.id)}')">Restaurar</button>
       </li>`).join('')}</ul>` : '<div class="env-muted env-pad">Aún no hay respaldos: se crean antes de cada escritura.</div>'}`;
 }
 
 async function restoreEnvBackup(id) {
   const { appId, file } = envState;
   const b = envState.backups.find(x => x.id === id);
-  const ok = await envConfirm({
+  const ok = await confirmDialog({
     title: 'Restaurar respaldo',
     html: `<p>Se reemplazará <b>${esc(file)}</b> con el respaldo del ${esc(fmtDateTime(b?.createdAt))}.</p>
       <p class="env-muted">El contenido actual se respalda antes de restaurar.</p>`,
@@ -728,17 +700,17 @@ async function createEnvFilePrompt() {
   const list = envState.list;
   const dirs = [...new Set(list.services.map(s => (s.cwd === '.' ? '' : s.cwd)))];
   const templates = list.files.filter(f => f.template);
-  const ok = await envConfirm({
+  const ok = await confirmDialog({
     title: 'Nuevo archivo .env',
     html: `
-      <div class="form-group">
-        <label class="form-label" for="envNewFile">Ruta relativa al proyecto</label>
-        <input id="envNewFile" class="form-input mono" value="${esc(dirs[0] ? `${dirs[0]}/.env.local` : '.env.local')}" autocomplete="off" spellcheck="false">
-        <span class="form-hint">Solo nombres <code>.env</code> o <code>.env.*</code>, dentro de una carpeta existente.</span>
+      <div class="field">
+        <label class="field-label" for="envNewFile">Ruta relativa al proyecto</label>
+        <input id="envNewFile" class="input mono" value="${esc(dirs[0] ? `${dirs[0]}/.env.local` : '.env.local')}" autocomplete="off" spellcheck="false">
+        <span class="field-help">Solo nombres <code>.env</code> o <code>.env.*</code>, dentro de una carpeta existente.</span>
       </div>
-      <div class="form-group">
-        <label class="form-label" for="envNewTpl">Copiar de una plantilla</label>
-        <select id="envNewTpl" class="form-input">
+      <div class="field">
+        <label class="field-label" for="envNewTpl">Copiar de una plantilla</label>
+        <select id="envNewTpl" class="input">
           <option value="">Archivo vacío</option>
           ${templates.map(t => `<option value="${esc(t.file)}">${esc(t.file)}</option>`).join('')}
         </select>
@@ -802,10 +774,10 @@ function handleEnvUpdate(msg) {
   }
 }
 
-document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
-  if ($('reauthModal')?.classList.contains('open')) return closeReauth(false);
-  if ($('envConfirmModal')?.classList.contains('open')) return closeEnvConfirm(false);
-  if (envState.editing) return envCancelEdit();
-  if (envState.appId) closeAppDetail();
+registerActions({
+  'env-open': el => openAppDetail(el.dataset.id),
+  'env-close': () => closeAppDetail(),
+  'env-tab': el => setEnvTab(el.dataset.tab),
+  'reauth-cancel': () => closeReauth(false),
+  'reauth-submit': () => submitReauth(),
 });

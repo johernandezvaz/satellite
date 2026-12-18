@@ -2,7 +2,6 @@
 
 let ws = null;
 let appsMap = {};
-let uptimeTimers = {};
 let currentDrawerApp = null;
 
 
@@ -19,12 +18,9 @@ async function checkAuth() {
       return false;
     }
 
-    const userInfo = document.getElementById('userInfo');
-    const userEmail = document.getElementById('userEmail');
-    const logoutBtn = document.getElementById('logoutBtn');
-    if (userInfo) userInfo.style.display = 'flex';
-    if (userEmail) userEmail.textContent = data.email;
-    if (logoutBtn) logoutBtn.style.display = 'inline-flex';
+    $('userEmail').textContent = data.email;
+    $('userInfo').hidden = false;
+    $('logoutBtn').hidden = false;
     return true;
   } catch {
     location.href = '/login';
@@ -56,10 +52,37 @@ function connectWS() {
 }
 
 function setConn(ok) {
-  const badge = document.getElementById('connBadge');
-  const label = document.getElementById('connLabel');
-  badge.className = `conn-badge${ok ? '' : ' disconnected'}`;
-  label.textContent = ok ? 'Conectado' : 'Reconectando...';
+  $('connBadge').dataset.state = ok ? 'connected' : 'disconnected';
+  $('connLabel').textContent = ok ? 'Conectado' : 'Reconectando…';
+}
+
+
+// ── Navegación ──
+
+function showView(name) {
+  $('panelView').hidden = name !== 'panel';
+  $('sqlView').hidden = name !== 'sql';
+  $('navPanel').toggleAttribute('aria-current', false);
+  $('navSql').toggleAttribute('aria-current', false);
+  $(name === 'sql' ? 'navSql' : 'navPanel').setAttribute('aria-current', 'page');
+}
+
+function closeSidebar() {
+  closeLayer($('sidebar'));
+}
+
+/** Vuelve a la vista de proyectos; false si el editor SQL tiene una transacción abierta. */
+function goToPanel() {
+  closeSidebar();
+  return $('sqlView').hidden || closeSqlView();
+}
+
+function goToProject(id) {
+  if (!goToPanel()) return;
+  const card = cardOf(id);
+  if (!card) return;
+  card.scrollIntoView({ block: 'center' });
+  card.focus({ preventScroll: true });
 }
 
 
@@ -75,7 +98,7 @@ function handleMsg(msg) {
     case 'apps': {
       const newIds = new Set(msg.apps.map(a => a.id));
       Object.keys(appsMap).forEach(id => {
-        if (!newIds.has(id)) { delete appsMap[id]; removeCard(id); }
+        if (!newIds.has(id)) delete appsMap[id];
       });
       msg.apps.forEach(a => { appsMap[a.id] = a; });
       renderAll();
@@ -91,7 +114,7 @@ function handleMsg(msg) {
         svc.state = { ...prev, status: msg.status, startTime };
         if (msg.status === 'starting') svc.state.errorCount = 0;
         recomputeApp(msg.id);
-        refreshCard(msg.id);
+        patchCard(msg.id);
         updateStats();
       }
       break;
@@ -100,7 +123,7 @@ function handleMsg(msg) {
     case 'app_status':
       if (appsMap[msg.id]) {
         appsMap[msg.id].state = { ...appsMap[msg.id].state, status: msg.status };
-        refreshCard(msg.id);
+        patchCard(msg.id);
         updateStats();
       }
       break;
@@ -110,9 +133,9 @@ function handleMsg(msg) {
       if (svc) {
         svc.state = { ...svc.state, errorCount: (svc.state?.errorCount || 0) + 1 };
         recomputeApp(msg.id);
-        refreshCard(msg.id);
+        patchCard(msg.id);
         updateStats();
-        const filter = document.getElementById('errFilter')?.value || '';
+        const filter = $('errFilter').value;
         if (currentDrawerApp === msg.id && (!filter || filter === msg.service)) {
           appendErrEntry({ ...msg.error, service: msg.service });
         }
@@ -132,7 +155,7 @@ function handleMsg(msg) {
       const svc = findService(msg.id, msg.service);
       if (svc) {
         svc.database = msg.database;
-        refreshCard(msg.id);
+        patchCard(msg.id);
       }
       break;
     }
@@ -192,97 +215,84 @@ const ENTRY_PLACEHOLDERS = {
   django: ['miproyecto.wsgi:application', 'proyecto.wsgi:application'],
 };
 
-const KIND_ICONS = {
-  nextjs: `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="6"/><path d="M5 9.8V4.4l4.6 6.1"/><path d="M9.2 4.4v3.2"/></svg>`,
-  fastapi: `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="6"/><path d="M7.9 3.2L5 7.6h2.4L6.1 10.8 9 6.4H6.6z"/></svg>`,
-  flask: `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.2 1.5h3.6"/><path d="M5.8 1.5v4.2L2.4 11.4a1 1 0 00.86 1.6h7.48a1 1 0 00.86-1.6L8.2 5.7V1.5"/><path d="M3.9 9h6.2"/></svg>`,
-  django: `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="1.5" width="11" height="11" rx="2.5"/><path d="M8.6 3.6v5.9a1.7 1.7 0 01-1.7 1.7h-.5a1.9 1.9 0 010-3.8h2.2"/></svg>`,
+// Estado que emite el backend → variante de state-pill y etiqueta.
+// "partial" (unos servicios corren y otros no) usa el estilo de degraded.
+const STATUS_PILLS = {
+  stopped: ['stopped', 'Detenido'],
+  starting: ['starting', 'Iniciando'],
+  running: ['running', 'En ejecución'],
+  error: ['crashed', 'Caído'],
+  partial: ['degraded', 'Parcial'],
 };
+const PILL_ICONS = { crashed: 'x-circle', degraded: 'alert' };
 
-const ICON_PLAY = `<svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true"><path d="M2 1.5l7 4-7 4V1.5z"/></svg>`;
-const ICON_STOP = `<svg width="9" height="9" viewBox="0 0 9 9" fill="currentColor" aria-hidden="true"><rect x="1" y="1" width="7" height="7" rx="1"/></svg>`;
-const ICON_INFO = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="6" r="5"/><path d="M6 5.5v3M6 3.5h.01"/></svg>`;
-const ICON_DOWN = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 1v8M3 6l3 3 3-3M1 11h10"/></svg>`;
-const ICON_REFRESH_DB = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1 6A5 5 0 0110.5 3.5M11 6a5 5 0 01-9.5 2.5"/><path d="M9.5 1v3H11"/><path d="M1 9l1.5-1.5"/></svg>`;
+function pillInfo(status) {
+  return STATUS_PILLS[status] || ['stopped', status];
+}
 
-const ICON_KEY = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4" cy="8" r="2.6"/><path d="M5.9 6.1L10.5 1.5M8.5 3.5l1.5 1.5M7.3 4.7l1.2 1.2"/></svg>`;
+/** Punto o icono del estado: la señal que no depende del color. */
+function stateMark(variant) {
+  return PILL_ICONS[variant] ? icon(PILL_ICONS[variant], 12) : '<span class="dot"></span>';
+}
 
-const STATUS_LABELS = {
-  running: 'Corriendo',
-  stopped: 'Detenida',
-  starting: 'Iniciando',
-  error: 'Error',
-  partial: 'Parcial',
-};
-const SVC_STATUS_LABELS = {
-  running: 'Corriendo',
-  stopped: 'Detenido',
-  starting: 'Iniciando',
-  error: 'Error',
-};
+function pillHTML(status) {
+  const [variant, label] = pillInfo(status);
+  return `<span class="state-pill state-${variant}" data-status="${esc(status)}">${stateMark(variant)}${esc(label)}</span>`;
+}
 
 
 // ── Tarjetas ──
+// Cada tarjeta se pinta una vez; los cambios de estado solo tocan los nodos afectados (patchCard),
+// así no se pierde el foco ni la salida de git. Si cambia la configuración se vuelve a pintar.
+
+function cardOf(id) {
+  return document.querySelector(`.project-card[data-id="${CSS.escape(id)}"]`);
+}
+
+function cardSignature(app) {
+  return JSON.stringify([app.name, app.stack, (app.services || []).map(({ state, ...svc }) => svc)]);
+}
 
 function renderAll() {
-  const grid = document.getElementById('appsGrid');
-  const empty = document.getElementById('emptyState');
+  const grid = $('appsGrid');
   const apps = Object.values(appsMap);
+  $('emptyState').hidden = apps.length > 0;
 
-  if (apps.length === 0) {
-    grid.innerHTML = '';
-    empty.style.display = 'block';
-    updateStats();
-    return;
-  }
-  empty.style.display = 'none';
-
-  const existingIds = new Set(
-    [...grid.querySelectorAll('.app-card')].map(el => el.dataset.id)
-  );
-
+  grid.querySelectorAll('.project-card').forEach(el => { if (!appsMap[el.dataset.id]) el.remove(); });
   apps.forEach(app => {
-    if (existingIds.has(app.id)) {
-      refreshCard(app.id);
-    } else {
-      grid.appendChild(buildCard(app));
+    if (cardOf(app.id)) patchCard(app.id);
+    else {
+      const card = document.createElement('article');
+      card.className = 'project-card';
+      card.dataset.id = app.id;
+      card.tabIndex = -1;
+      grid.appendChild(card);
+      patchCard(app.id);
     }
-    scheduleUptime(app.id);
   });
 
+  renderSidebarProjects(apps);
   updateStats();
 }
 
 function removeCard(id) {
-  stopUptime(id);
-  const el = document.querySelector(`.app-card[data-id="${id}"]`);
-  if (el) el.remove();
+  const card = cardOf(id);
+  const hadFocus = card?.contains(document.activeElement);
+  card?.remove();
+  if (hadFocus) $('addAppBtn').focus();
+  renderSidebarProjects(Object.values(appsMap));
+  $('emptyState').hidden = Object.keys(appsMap).length > 0;
 }
 
-function buildCard(app) {
-  const div = document.createElement('div');
-  div.className = `app-card s-${app.state?.status || 'stopped'}`;
-  div.dataset.id = app.id;
-  div.innerHTML = cardInnerHTML(app);
-  return div;
-}
-
-function refreshCard(id) {
-  const app = appsMap[id];
-  const card = document.querySelector(`.app-card[data-id="${id}"]`);
-  if (!app || !card) return;
-  const status = app.state?.status || 'stopped';
-  card.className = `app-card s-${status}`;
-  // Conserva la salida de git/pasos mientras se re-renderiza la tarjeta.
-  const out = card.querySelector('.git-output');
-  const outState = out ? { text: out.textContent, display: out.style.display } : null;
-  card.innerHTML = cardInnerHTML(app);
-  if (outState) {
-    const nextOut = card.querySelector('.git-output');
-    if (nextOut) { nextOut.textContent = outState.text; nextOut.style.display = outState.display; }
-  }
-  if (updatingApps.has(id)) setUpdateBusy(id, true);
-  scheduleUptime(id);
+function renderSidebarProjects(apps) {
+  const focused = $('sidebarProjects').contains(document.activeElement) ? document.activeElement.dataset.id : null;
+  $('sidebarProjects').innerHTML = apps.map(app => {
+    const [variant, label] = pillInfo(app.state?.status || 'stopped');
+    return `<button type="button" class="sidebar-item" data-action="nav-project" data-id="${esc(app.id)}" title="${esc(app.name)} · ${esc(label)}">
+      <span class="sidebar-mark state-${variant}">${stateMark(variant)}</span><span>${esc(app.name)}</span><span class="sr-only">, ${esc(label)}</span>
+    </button>`;
+  }).join('');
+  if (focused) $('sidebarProjects').querySelector(`[data-id="${CSS.escape(focused)}"]`)?.focus();
 }
 
 function dbText(database) {
@@ -290,167 +300,168 @@ function dbText(database) {
   return { type: database.type, name: database.name || '—' };
 }
 
+function plural(n, one, many) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
 function serviceRowHTML(app, svc) {
-  const st = svc.state || { status: 'stopped' };
-  const status = st.status || 'stopped';
-  const busy = status === 'running' || status === 'starting';
   const db = dbText(svc.database);
-  const kindLabel = KIND_LABELS[svc.kind] || svc.kind;
+  const kind = esc(KIND_LABELS[svc.kind] || svc.kind);
   const role = esc(svc.role);
-  const notices = (svc.notices || []).map(n =>
-    `<div class="svc-notice">${ICON_INFO}<span>${esc(n)}</span></div>`).join('');
-  const errs = st.errorCount || 0;
+  const meta = [svc.packageManager, db.type, db.name].filter(Boolean).map(esc).join(' · ');
+  const target = `data-id="${esc(app.id)}" data-role="${role}"`;
   return `
-    <div class="svc-row" data-role="${role}">
-      <span class="svc-icon" title="${esc(kindLabel)}">${KIND_ICONS[svc.kind] || ''}</span>
-      <div class="svc-main">
-        <div class="svc-title">
-          <span class="svc-name">${esc(kindLabel)}</span>
-          <span class="svc-role">${role}</span>
-          <span class="badge badge-port">:${esc(svc.port)}</span>
-          ${svc.packageManager ? `<span class="badge badge-pm">${esc(svc.packageManager)}</span>` : ''}
-        </div>
-        <div class="svc-sub" title="${esc(db.type)} · ${esc(db.name)}">
-          <span class="svc-db">${esc(db.type)}</span><span class="svc-dbname">${esc(db.name)}</span>
-          ${errs ? `<button class="svc-errs" onclick="openDrawer('${app.id}', '${role}')">${errs} error${errs !== 1 ? 'es' : ''}</button>` : ''}
-        </div>
+    <div class="service-row" data-role="${role}" role="group" aria-label="${kind} (${role})">
+      <span class="service-icon">${icon(ICON_SHAPES[svc.kind] ? svc.kind : 'generic', 20)}</span>
+      <div class="service-main">
+        <div class="service-id"><span class="service-key" title="${kind}">${kind}</span><span class="service-role">${role}</span></div>
+        <div class="service-meta" title="${meta}">${meta}</div>
       </div>
-      <span class="svc-status" title="${esc(SVC_STATUS_LABELS[status] || status)}">
-        <span class="s-dot dot-${esc(status)}"></span>
-        <span class="svc-status-lbl">${esc(SVC_STATUS_LABELS[status] || status)}</span>
+      <button type="button" class="tag tag-error tag-btn" data-action="errors-open" ${target} data-slot="errors" hidden></button>
+      <span data-slot="pill"></span>
+      <span class="service-metric mono-sm" title="Puerto">:${esc(svc.port)}</span>
+      <span class="service-metric service-uptime" data-slot="uptime" title="Tiempo en ejecución">—</span>
+      <span class="service-acts">
+        <button type="button" class="icon-btn icon-btn-sm" data-action="app-start" ${target} data-slot="start" data-tip="Iniciar" aria-label="Iniciar ${kind}">${icon('play')}</button>
+        <button type="button" class="icon-btn icon-btn-sm icon-btn-danger" data-action="app-stop" ${target} data-slot="stop" data-tip="Detener" aria-label="Detener ${kind}">${icon('stop')}</button>
       </span>
-      <div class="svc-acts">
-        <button class="btn-svc btn-svc-start" ${busy ? 'disabled' : ''} onclick="doStart('${app.id}', '${role}')"
-          title="Iniciar ${esc(kindLabel)}" aria-label="Iniciar ${esc(kindLabel)}">${ICON_PLAY}</button>
-        <button class="btn-svc btn-svc-stop" ${status === 'stopped' ? 'disabled' : ''} onclick="doStop('${app.id}', '${role}')"
-          title="Detener ${esc(kindLabel)}" aria-label="Detener ${esc(kindLabel)}">${ICON_STOP}</button>
-      </div>
     </div>
-    ${notices}`;
+    ${(svc.notices || []).map(n => `<div class="service-notice">${icon('info')}<span>${esc(n)}</span></div>`).join('')}`;
 }
 
 function cardInnerHTML(app) {
-  const st = app.state || { status: 'stopped', errorCount: 0 };
-  const status = st.status || 'stopped';
+  const id = `data-id="${esc(app.id)}"`;
+  const name = esc(app.name);
+  const tool = (action, slot, name_, tip, extra = '') =>
+    `<button type="button" class="icon-btn icon-btn-sm ${extra}" data-action="${action}" ${id} data-slot="${slot}" data-tip="${tip}" aria-label="${tip}: ${name}">${icon(name_)}</button>`;
+  return `
+    <header class="project-head">
+      <h2 class="project-name" title="${name}">${name}</h2>
+      <span data-slot="pill"></span>
+      <div class="project-acts">
+        <button type="button" class="btn btn-ghost btn-sm" data-action="app-restart" ${id} data-slot="restart">${icon('restart')}Reiniciar</button>
+        <button type="button" class="btn btn-danger btn-sm" data-action="app-stop" ${id} data-slot="stop">${icon('stop')}Detener</button>
+        <button type="button" class="btn btn-primary btn-sm" data-action="app-start" ${id} data-slot="start">${icon('play')}Iniciar</button>
+      </div>
+    </header>
+    <div class="service-list">${(app.services || []).map(svc => serviceRowHTML(app, svc)).join('')}</div>
+    <pre class="project-output" data-slot="output" tabindex="0" aria-label="Salida de la actualización" hidden></pre>
+    <footer class="project-foot">
+      <span class="tag">${esc(STACK_LABELS[app.stack] || app.stack)}</span>
+      <a class="project-link" data-slot="link" target="_blank" rel="noopener" hidden></a>
+      <button type="button" class="tag tag-error tag-btn" data-action="errors-open" ${id} data-slot="errors" hidden></button>
+      <span class="project-tools">
+        ${tool('app-update', 'update', 'download', 'Actualizar')}
+        ${tool('app-refresh-db', 'db', 'database', 'Volver a detectar la BD')}
+        ${tool('env-open', 'env', 'key', 'Variables de entorno')}
+        ${tool('app-edit', 'edit', 'edit', 'Editar')}
+        ${tool('app-delete', 'delete', 'trash', 'Eliminar', 'icon-btn-danger')}
+      </span>
+    </footer>`;
+}
+
+/** Slot propio de la tarjeta (no el de sus filas). */
+function cardSlot(id, name) {
+  return cardOf(id)?.querySelector(`:scope > [data-slot="${name}"], .project-head [data-slot="${name}"], .project-foot [data-slot="${name}"]`) || null;
+}
+
+function setPill(slot, status) {
+  if (slot.firstElementChild?.dataset.status !== status) slot.innerHTML = pillHTML(status);
+}
+
+function setErrors(btn, n) {
+  btn.hidden = n === 0;
+  btn.textContent = plural(n, 'error', 'errores');
+}
+
+function patchCard(id) {
+  const app = appsMap[id];
+  const card = cardOf(id);
+  if (!app || !card) return;
+
+  const signature = cardSignature(app);
+  if (card.signature !== signature) {
+    const active = card.contains(document.activeElement) ? document.activeElement : null;
+    const output = card.querySelector('[data-slot="output"]')?.textContent || '';
+    card.innerHTML = cardInnerHTML(app);
+    card.signature = signature;
+    if (output) showOutput(id, output);
+    if (active && active !== card) restoreFocus(active);
+  }
+
   const services = app.services || [];
   const statuses = services.map(s => s.state?.status || 'stopped');
-  const stopped = status === 'stopped';
-  const errs = st.errorCount || 0;
-  const label = STATUS_LABELS[status] || status;
+  const status = app.state?.status || 'stopped';
+  const focused = card.contains(document.activeElement) ? document.activeElement : null;
 
-  const uptimeVal = st.startTime && statuses.includes('running') ? fmtUptime(st.startTime) : '—';
+  setPill(cardSlot(id, 'pill'), status);
+  // Con un solo servicio, el contador de su fila ya es el total.
+  setErrors(cardSlot(id, 'errors'), services.length > 1 ? app.state?.errorCount || 0 : 0);
+  showIf(cardSlot(id, 'start'), statuses.some(s => s === 'stopped' || s === 'error'));
+  showIf(cardSlot(id, 'stop'), statuses.some(s => s !== 'stopped'));
+  showIf(cardSlot(id, 'restart'), status !== 'stopped');
 
-  const errBadge = errs > 0
-    ? `<button class="err-pill" onclick="openDrawer('${app.id}')" title="Ver errores">
-         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
-           <circle cx="5" cy="5" r="4.5"/>
-           <path d="M5 3v2.5M5 7h.01"/>
-         </svg>
-         ${errs} error${errs !== 1 ? 'es' : ''}
-       </button>`
-    : '';
-
-  const canStart = statuses.some(s => s === 'stopped' || s === 'error');
-  const canStop = statuses.some(s => s !== 'stopped');
-  const updateTitle = !stopped ? 'Detén la app primero' : 'git pull origin main';
+  const update = cardSlot(id, 'update');
+  setBusy(update, updatingApps.has(id));
+  if (status !== 'stopped') update.disabled = true;
+  update.dataset.tip = status === 'stopped' ? 'Actualizar (git pull origin main)' : 'Detén el proyecto para actualizar';
 
   // Enlace: el servicio web; si no hay (Django), el api.
   const linkSvc = services.find(s => s.role === 'web') || services[0];
-  const footerLeft = linkSvc && linkSvc.state?.status === 'running'
-    ? `<a class="open-link" href="http://${location.hostname || 'localhost'}:${linkSvc.port}" target="_blank" rel="noopener">
-         <svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-           <path d="M4.5 1H1v9h9V7M7 1h3v3M10 1L5.5 5.5"/>
-         </svg>
-         Abrir (${linkSvc.port})
-       </a>`
-    : `<span></span>`;
+  const link = cardSlot(id, 'link');
+  link.hidden = linkSvc?.state?.status !== 'running';
+  if (!link.hidden) {
+    link.href = `http://${location.hostname || 'localhost'}:${linkSvc.port}`;
+    link.innerHTML = `${icon('external')}Abrir <span class="mono-sm">:${esc(linkSvc.port)}</span>`;
+  }
 
-  return `
-    <div class="card-head">
-      <div class="card-title-col">
-        <div class="card-name" title="${esc(app.name)}">${esc(app.name)}</div>
-        <div class="card-badges">
-          <span class="badge badge-stack">${esc(STACK_LABELS[app.stack] || app.stack)}</span>
-        </div>
-      </div>
-      <div class="status-pill pill-${esc(status)}">
-        <span class="s-dot dot-${esc(status)}"></span>
-        ${esc(label)}
-      </div>
-    </div>
+  card.querySelectorAll('.service-row').forEach((row, i) => {
+    const slot = name => row.querySelector(`[data-slot="${name}"]`);
+    const st = services[i].state || {};
+    setPill(slot('pill'), statuses[i]);
+    setErrors(slot('errors'), st.errorCount || 0);
+    showIf(slot('start'), statuses[i] === 'stopped' || statuses[i] === 'error');
+    showIf(slot('stop'), statuses[i] !== 'stopped');
+    slot('uptime').textContent = uptimeText(st);
+  });
 
-    <div class="card-body">
-      <div class="svc-list" aria-label="Servicios">
-        ${services.map(s => serviceRowHTML(app, s)).join('')}
-      </div>
+  // Si el botón enfocado dejó de aplicar (Iniciar → Detener), el foco pasa al que lo sustituye.
+  if (focused && focused !== card && (focused.hidden || focused.disabled)) {
+    const group = focused.closest('.service-acts, .project-acts');
+    (group && focusablesIn(group)[0] || card).focus();
+  }
 
-      <div class="card-uptime">
-        <span class="meta-label">Uptime</span>
-        <span class="uptime-val" id="up-${app.id}">${uptimeVal}</span>
-        ${errBadge ? `<span class="card-uptime-errs">${errBadge}</span>` : ''}
-      </div>
-
-      <div class="card-actions">
-        <button class="btn btn-start"   id="bs-${app.id}" ${canStart ? '' : 'disabled'} onclick="doStart('${app.id}')">
-          ${ICON_PLAY}
-          Iniciar
-        </button>
-        <button class="btn btn-stop"    id="bx-${app.id}" ${canStop ? '' : 'disabled'} onclick="doStop('${app.id}')">
-          ${ICON_STOP}
-          Detener
-        </button>
-        <button class="btn btn-restart" id="br-${app.id}" ${stopped ? 'disabled' : ''} onclick="doRestart('${app.id}')">
-          <svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M9 2A5.5 5.5 0 102.5 7.5"/>
-            <path d="M2.5 5V8H5.5"/>
-          </svg>
-          Reiniciar
-        </button>
-        <button class="btn btn-update"     id="bu-${app.id}" ${stopped ? '' : 'disabled'} onclick="doUpdate('${app.id}')" title="${updateTitle}">
-          ${ICON_DOWN}
-        </button>
-        <button class="btn btn-db-refresh" id="bdb-${app.id}" onclick="doRefreshDB('${app.id}')" title="Re-detectar base de datos">
-          ${ICON_REFRESH_DB}
-        </button>
-        <button class="btn btn-db-refresh" id="benv-${app.id}" onclick="openAppDetail('${app.id}')" title="Variables de entorno" aria-label="Variables de entorno de ${esc(app.name)}">
-          ${ICON_KEY}
-        </button>
-      </div>
-      <div class="git-output" id="go-${app.id}"></div>
-    </div>
-
-    <div class="card-foot">
-      ${footerLeft}
-      <div class="card-foot-acts">
-        <button class="edit-btn" onclick="openEditModal('${app.id}')">Editar</button>
-        <button class="del-btn" onclick="doDelete('${app.id}')">Eliminar</button>
-      </div>
-    </div>
-  `;
+  patchSidebarProject(app, status);
 }
 
-function scheduleUptime(id) {
-  stopUptime(id);
-  const app = appsMap[id];
-  if (!app?.state?.startTime) return;
-
-  uptimeTimers[id] = setInterval(() => {
-    const el = document.getElementById(`up-${id}`);
-    if (!el) { stopUptime(id); return; }
-    const st = appsMap[id]?.state;
-    const anyRunning = (appsMap[id]?.services || []).some(s => s.state?.status === 'running');
-    if (anyRunning && st?.startTime) {
-      el.textContent = fmtUptime(st.startTime);
-    } else {
-      el.textContent = '—';
-      stopUptime(id);
-    }
-  }, 1000);
+function showIf(btn, visible) {
+  btn.hidden = !visible && !btn.busyIcon;
 }
 
-function stopUptime(id) {
-  if (uptimeTimers[id]) { clearInterval(uptimeTimers[id]); delete uptimeTimers[id]; }
+function patchSidebarProject(app, status) {
+  const item = $('sidebarProjects').querySelector(`[data-id="${CSS.escape(app.id)}"]`);
+  if (!item) return;
+  const [variant, label] = pillInfo(status);
+  const mark = item.querySelector('.sidebar-mark');
+  if (mark.classList.contains(`state-${variant}`)) return;
+  mark.className = `sidebar-mark state-${variant}`;
+  mark.innerHTML = stateMark(variant);
+  item.title = `${app.name} · ${label}`;
+  item.querySelector('.sr-only').textContent = `, ${label}`;
 }
+
+function uptimeText(state) {
+  return state?.status === 'running' && state.startTime ? fmtUptime(state.startTime) : '—';
+}
+
+setInterval(() => {
+  document.querySelectorAll('.service-row').forEach(row => {
+    const svc = findService(row.closest('.project-card').dataset.id, row.dataset.role);
+    const el = row.querySelector('[data-slot="uptime"]');
+    const text = uptimeText(svc?.state);
+    if (el.textContent !== text) el.textContent = text;
+  });
+}, 1000);
 
 function fmtUptime(ts) {
   const s = Math.floor((Date.now() - ts) / 1000);
@@ -465,10 +476,10 @@ function fmtUptime(ts) {
 
 function updateStats() {
   const list = Object.values(appsMap);
-  document.getElementById('statTotal').textContent = list.length;
-  document.getElementById('statRunning').textContent = list.filter(a => ['running', 'partial'].includes(a.state?.status)).length;
-  document.getElementById('statStopped').textContent = list.filter(a => ['stopped', 'error'].includes(a.state?.status)).length;
-  document.getElementById('statErrors').textContent = list.filter(a => (a.state?.errorCount || 0) > 0).length;
+  $('statTotal').textContent = list.length;
+  $('statRunning').textContent = list.filter(a => ['running', 'partial'].includes(a.state?.status)).length;
+  $('statStopped').textContent = list.filter(a => ['stopped', 'error'].includes(a.state?.status)).length;
+  $('statErrors').textContent = list.filter(a => (a.state?.errorCount || 0) > 0).length;
 }
 
 async function api(method, url, body) {
@@ -501,6 +512,17 @@ async function doStart(id, role) {
 }
 
 async function doStop(id, role) {
+  const app = appsMap[id];
+  if (!app) return;
+  const affected = app.services.filter(s => (!role || s.role === role) && (s.state?.status || 'stopped') !== 'stopped');
+  const ok = await confirmDialog({
+    title: `Detener ${targetName(id, role)}`,
+    html: `<p>Se terminará el proceso de:</p>
+      <ul class="confirm-data">${affected.map(s => `<li>${esc(KIND_LABELS[s.kind] || s.kind)} (${esc(s.role)}) :${esc(s.port)}</li>`).join('')}</ul>`,
+    confirmLabel: 'Detener',
+    danger: true,
+  });
+  if (!ok) return;
   const r = await api('POST', `/api/apps/${id}/stop${serviceQuery(role)}`);
   if (!r) return;
   if (!r.success) toast(r.message || 'Error al detener', 'error');
@@ -508,17 +530,18 @@ async function doStop(id, role) {
 
 async function doRestart(id, role) {
   toast(`Reiniciando ${targetName(id, role)}...`, 'info');
-  setBtn(`br-${id}`, '<span class="spinner"></span>', true);
+  setBusy(cardSlot(id, 'restart'), true);
   const r = await api('POST', `/api/apps/${id}/restart${serviceQuery(role)}`);
   if (r && !r.success) toast(r.message || 'Error al reiniciar', 'error');
-  refreshCard(id);
+  setBusy(cardSlot(id, 'restart'), false);
+  patchCard(id);
 }
 
 function showOutput(id, text) {
-  const out = document.getElementById(`go-${id}`);
+  const out = cardSlot(id, 'output');
   if (!out) return;
   out.textContent = text;
-  out.style.display = text ? 'block' : 'none';
+  out.hidden = !text;
   out.scrollTop = out.scrollHeight;
 }
 
@@ -526,17 +549,14 @@ const updatingApps = new Set();
 
 function setUpdateBusy(id, busy) {
   if (busy) updatingApps.add(id); else updatingApps.delete(id);
-  const btn = document.getElementById(`bu-${id}`);
-  if (!btn) return;
-  btn.disabled = busy || appsMap[id]?.state?.status !== 'stopped';
-  btn.innerHTML = busy ? '<span class="spinner"></span>' : ICON_DOWN;
+  patchCard(id);
 }
 
 async function doUpdate(id) {
   const app = appsMap[id];
   if (!app) return;
   if (app.state?.status !== 'stopped') {
-    toast('Detén la app antes de actualizar', 'warning');
+    toast('Detén el proyecto antes de actualizar', 'warning');
     return;
   }
 
@@ -549,7 +569,7 @@ async function doUpdate(id) {
 
   if (r.success) {
     const warned = (r.warnings || []).length;
-    toast(warned ? `${app.name} actualizada con avisos` : `${app.name} actualizada`, warned ? 'warning' : 'success');
+    toast(warned ? `${app.name}: actualizado con avisos` : `${app.name}: actualizado`, warned ? 'warning' : 'success');
     showOutput(id, r.output?.trim() || 'Already up to date.');
   } else {
     const firstLine = r.output?.split('\n').find(l => l.trim()) || r.message || 'Error desconocido';
@@ -559,12 +579,9 @@ async function doUpdate(id) {
 }
 
 async function doRefreshDB(id) {
-  const btn = document.getElementById(`bdb-${id}`);
-  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>'; }
-
+  setBusy(cardSlot(id, 'db'), true);
   const r = await api('POST', `/api/apps/${id}/refresh-db`);
-
-  if (btn) { btn.disabled = false; btn.innerHTML = ICON_REFRESH_DB; }
+  setBusy(cardSlot(id, 'db'), false);
 
   if (!r) return;
   if (r.success && appsMap[id]) {
@@ -572,7 +589,7 @@ async function doRefreshDB(id) {
       const svc = findService(id, role);
       if (svc) svc.database = database;
     }
-    refreshCard(id);
+    patchCard(id);
     const parts = Object.entries(r.databases || {}).map(([role, d]) => {
       const t = dbText(d);
       return `${role}: ${t.type}${t.name !== 'No detectada' ? ` · ${t.name}` : ''}`;
@@ -611,10 +628,16 @@ async function doDelete(id) {
   const app = appsMap[id];
   if (!app) return;
   if (app.state?.status !== 'stopped') {
-    toast('Detén la app antes de eliminarla', 'warning');
+    toast('Detén el proyecto antes de eliminarlo', 'warning');
     return;
   }
-  if (!confirm(`Eliminar "${app.name}" del panel?\n\nNo se borrarán archivos del disco.`)) return;
+  const ok = await confirmDialog({
+    title: `Eliminar ${app.name} del panel`,
+    html: '<p>Deja de aparecer en Satellite. No se borrarán archivos del disco.</p>',
+    confirmLabel: 'Eliminar',
+    danger: true,
+  });
+  if (!ok) return;
   const r = await api('DELETE', `/api/apps/${id}`);
   if (!r) return;
   if (!r.success) toast(r.message || 'Error al eliminar', 'error');
@@ -622,30 +645,22 @@ async function doDelete(id) {
     delete appsMap[id];
     removeCard(id);
     updateStats();
-    toast(`${app.name} eliminada del panel`, 'info');
+    toast(`${app.name}: eliminado del panel`, 'info');
   }
-}
-
-function setBtn(id, html, disabled) {
-  const el = document.getElementById(id);
-  if (el) { el.innerHTML = html; el.disabled = disabled; }
 }
 
 
 // ── Formulario de alta / edición ──
-
-const $ = id => document.getElementById(id);
 
 function renderStackFields() {
   const stack = $('inputStack').value;
   const services = STACK_SERVICES[stack] || [];
   const web = services.find(s => s.role === 'web');
   const apiSvc = services.find(s => s.role === 'api');
-  $('webFields').style.display = web ? '' : 'none';
-  $('apiFields').style.display = apiSvc ? '' : 'none';
-  $('webLegendIcon').innerHTML = KIND_ICONS.nextjs;
+  $('webFields').hidden = !web;
+  $('apiFields').hidden = !apiSvc;
   if (apiSvc) {
-    $('apiLegendIcon').innerHTML = KIND_ICONS[apiSvc.kind];
+    $('apiLegendIcon').innerHTML = icon(apiSvc.kind, 20);
     $('apiLegendText').textContent = `Backend · ${KIND_LABELS[apiSvc.kind]}`;
     const [ph, hint] = ENTRY_PLACEHOLDERS[apiSvc.kind];
     $('apiEntry').placeholder = ph;
@@ -657,9 +672,19 @@ function renderStackFields() {
 
 function showFormWarnings(warnings) {
   const box = $('formWarnings');
-  if (!warnings || !warnings.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
-  box.innerHTML = warnings.map(w => `<div class="form-warning">${TOAST_ICONS.warning}<span>${esc(w)}</span></div>`).join('');
-  box.style.display = 'flex';
+  box.innerHTML = (warnings || []).map(w => `<div class="banner banner-warn">${icon('alert')}<span>${esc(w)}</span></div>`).join('');
+  box.hidden = !warnings?.length;
+}
+
+// Muestra u oculta el error de un campo obligatorio; devuelve true si tiene valor.
+function checkRequired(inputId, errorId, show = true) {
+  const input = $(inputId);
+  const ok = input.value.trim() !== '';
+  const invalid = show && !ok;
+  $(errorId).hidden = !invalid;
+  input.toggleAttribute('aria-invalid', false);
+  if (invalid) input.setAttribute('aria-invalid', 'true');
+  return ok;
 }
 
 function fillServiceFields(services) {
@@ -679,27 +704,27 @@ function resetAppForm() {
   $('appForm').reset();
   $('formAppId').value = '';
   showFormWarnings([]);
+  checkRequired('inputPath', 'errPath', false);
+  checkRequired('inputName', 'errName', false);
   renderStackFields();
 }
 
 function openAppModal(mode) {
-  $('modalTitleText').textContent = mode === 'edit' ? 'Editar Aplicación' : 'Agregar Aplicación';
+  $('modalTitleText').textContent = mode === 'edit' ? 'Editar proyecto' : 'Agregar proyecto';
   $('appSubmitBtn').textContent = mode === 'edit' ? 'Guardar cambios' : 'Agregar';
-  $('modalOverlay').style.display = 'block';
-  $('appModal').classList.add('open');
+  openLayer($('appModal'), { close: closeAppModal, focus: $(mode === 'edit' ? 'inputName' : 'inputPath') });
 }
 
 function openAddModal() {
   resetAppForm();
   openAppModal('add');
-  setTimeout(() => $('inputPath').focus(), 50);
 }
 
 function openEditModal(id) {
   const app = appsMap[id];
   if (!app) return;
   if (app.state?.status !== 'stopped') {
-    toast('Detén la app antes de editar sus datos', 'warning');
+    toast('Detén el proyecto antes de editar sus datos', 'warning');
     return;
   }
   resetAppForm();
@@ -710,12 +735,10 @@ function openEditModal(id) {
   fillServiceFields(app.services || []);
   renderStackFields();
   openAppModal('edit');
-  setTimeout(() => $('inputName').focus(), 50);
 }
 
 function closeAppModal() {
-  $('modalOverlay').style.display = 'none';
-  $('appModal').classList.remove('open');
+  closeLayer($('appModal'));
   resetAppForm();
 }
 
@@ -725,14 +748,12 @@ function folderName(p) {
 
 async function detectProject() {
   const path = $('inputPath').value.trim();
-  if (!path) { toast('Escribe primero la ruta del proyecto', 'warning'); return; }
-  const btn = $('detectBtn');
-  const label = btn.innerHTML;
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner"></span> Detectando...';
+  if (!checkRequired('inputPath', 'errPath')) { $('inputPath').focus(); return; }
+  setBusy($('detectBtn'), true);
+  $('detectLabel').textContent = 'Detectando...';
   const r = await api('POST', '/api/apps/detect', { path });
-  btn.disabled = false;
-  btn.innerHTML = label;
+  setBusy($('detectBtn'), false);
+  $('detectLabel').textContent = 'Detectar';
   if (!r) return;
   if (!r.success) { toast(r.message || 'No se pudo detectar', 'error'); return; }
 
@@ -745,6 +766,7 @@ async function detectProject() {
   });
   fillServiceFields(services);
   if (!$('inputName').value.trim()) $('inputName').value = folderName(path);
+  checkRequired('inputName', 'errName', false);
   renderStackFields();
   showFormWarnings(r.warnings);
   if (r.stack) toast(`Detectado: ${STACK_LABELS[r.stack]}`, 'info');
@@ -773,11 +795,12 @@ function collectAppForm() {
   return { name: $('inputName').value.trim(), path: $('inputPath').value.trim(), stack, services };
 }
 
-async function submitAppForm(e) {
-  e.preventDefault();
+async function submitAppForm() {
   const id = $('formAppId').value;
   const body = collectAppForm();
-  if (!body.name || !body.path) { toast('Nombre y ruta son obligatorios', 'warning'); return; }
+  const pathOk = checkRequired('inputPath', 'errPath');
+  const nameOk = checkRequired('inputName', 'errName');
+  if (!pathOk || !nameOk) { $(pathOk ? 'inputName' : 'inputPath').focus(); return; }
 
   const btn = $('appSubmitBtn');
   const idle = id ? 'Guardar cambios' : 'Agregar';
@@ -792,7 +815,7 @@ async function submitAppForm(e) {
 
   if (r.success) {
     closeAppModal();
-    toast(id ? `Cambios guardados para ${body.name}` : `${body.name} agregada al panel`, 'success');
+    toast(id ? `Cambios guardados para ${body.name}` : `${body.name}: agregado al panel`, 'success');
     if (r.app) {
       appsMap[r.app.id] = r.app;
       renderAll();
@@ -815,10 +838,9 @@ function openDrawer(id, role = '') {
   filter.innerHTML = `<option value="">Todos los servicios</option>` +
     services.map(s => `<option value="${esc(s.role)}">${esc(KIND_LABELS[s.kind] || s.kind)} (${esc(s.role)})</option>`).join('');
   filter.value = role;
-  filter.style.display = services.length > 1 ? '' : 'none';
+  filter.hidden = services.length < 2;
 
-  $('drawerOverlay').style.display = 'block';
-  $('errorDrawer').classList.add('open');
+  openLayer($('errorDrawer'), { close: closeDrawer, focus: $('errorDrawer').querySelector('[data-action="errors-close"]') });
   loadDrawerErrors();
 }
 
@@ -834,26 +856,29 @@ async function loadDrawerErrors() {
   log.innerHTML = '';
   updateDrawerSub(errors.length);
   if (errors.length === 0) {
-    log.style.display = 'none';
-    $('errEmpty').style.display = 'flex';
+    showErrEmpty(true);
     return;
   }
-  log.style.display = 'flex';
-  $('errEmpty').style.display = 'none';
+  showErrEmpty(false);
   errors.forEach(e => appendErrEntry(e, log, { silentCount: true }));
   log.scrollTop = log.scrollHeight;
 }
 
+function showErrEmpty(empty) {
+  $('errLog').hidden = empty;
+  $('errEmpty').hidden = !empty;
+  $('clearErrBtn').disabled = empty;
+}
+
 function closeDrawer() {
-  $('drawerOverlay').style.display = 'none';
-  $('errorDrawer').classList.remove('open');
+  closeLayer($('errorDrawer'));
   currentDrawerApp = null;
 }
 
 function serviceTag(appId, role) {
   if (!role) return '';
   const svc = findService(appId, role);
-  return `<span class="err-svc">${esc(KIND_LABELS[svc?.kind] || role)}</span>`;
+  return `<span class="tag">${esc(KIND_LABELS[svc?.kind] || role)}</span>`;
 }
 
 function toggleTraceback(btn) {
@@ -865,10 +890,7 @@ function toggleTraceback(btn) {
 
 function appendErrEntry(err, container, opts = {}) {
   const log = container || $('errLog');
-  const empty = $('errEmpty');
-  if (!log) return;
-  if (empty) empty.style.display = 'none';
-  log.style.display = 'flex';
+  showErrEmpty(false);
 
   const text = String(err.line || '');
   const lines = text.split('\n');
@@ -883,7 +905,7 @@ function appendErrEntry(err, container, opts = {}) {
     div.innerHTML = `${head}
       <div class="err-line err-summary">${esc(last)}</div>
       <pre class="err-trace">${esc(text)}</pre>
-      <button type="button" class="err-toggle" aria-expanded="false" data-label="${esc(label)}" onclick="toggleTraceback(this)">${esc(label)}</button>`;
+      <button type="button" class="err-toggle" aria-expanded="false" data-label="${esc(label)}" data-action="traceback">${esc(label)}</button>`;
   } else {
     div.innerHTML = `${head}<div class="err-line">${esc(text)}</div>`;
   }
@@ -901,6 +923,13 @@ async function clearErrors() {
   const id = currentDrawerApp;
   if (!id) return;
   const role = $('errFilter').value;
+  const ok = await confirmDialog({
+    title: 'Limpiar errores',
+    html: `<p>Se borrarán los errores capturados de <b>${esc(targetName(id, role))}</b>. No se pueden recuperar.</p>`,
+    confirmLabel: 'Limpiar',
+    danger: true,
+  });
+  if (!ok) return;
   const r = await api('DELETE', `/api/apps/${id}/errors${serviceQuery(role)}`);
   if (!r || !r.success) { toast(r?.message || 'No se pudieron limpiar los errores', 'error'); return; }
   const app = appsMap[id];
@@ -909,52 +938,42 @@ async function clearErrors() {
       if (!role || s.role === role) s.state = { ...s.state, errorCount: 0 };
     }
     recomputeApp(id);
-    refreshCard(id);
+    patchCard(id);
     updateStats();
   }
-  const log = $('errLog');
-  log.innerHTML = '';
-  log.style.display = 'none';
-  $('errEmpty').style.display = 'flex';
+  $('errLog').innerHTML = '';
+  showErrEmpty(true);
   updateDrawerSub(0);
 }
 
 
-const TOAST_ICONS = {
-  success: `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 7l4 4 6-6"/></svg>`,
-  error: `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M1 1l12 12M13 1L1 13"/></svg>`,
-  warning: `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M7 1L1 12h12L7 1zM7 5.5v3M7 10h.01"/></svg>`,
-  info: `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="7" cy="7" r="6"/><path d="M7 6v4M7 4h.01"/></svg>`,
-};
+registerActions({
+  'logout': () => doLogout(),
+  'open-sidebar': () => openLayer($('sidebar'), { close: closeSidebar }),
+  'nav-panel': () => goToPanel(),
+  'nav-sql': () => { closeSidebar(); openSqlView(); },
+  'nav-project': el => goToProject(el.dataset.id),
 
-function toast(msg, type = 'info') {
-  const c = document.getElementById('toastContainer');
-  const el = document.createElement('div');
-  el.className = `toast toast-${type}`;
-  el.innerHTML = `<span class="toast-icon">${TOAST_ICONS[type] || TOAST_ICONS.info}</span><span>${esc(msg)}</span>`;
-  c.appendChild(el);
-  setTimeout(() => {
-    el.style.transition = 'opacity .25s, transform .25s';
-    el.style.opacity = '0';
-    el.style.transform = 'translateX(16px)';
-    setTimeout(() => el.remove(), 280);
-  }, 4500);
-}
+  'app-start': el => doStart(el.dataset.id, el.dataset.role),
+  'app-stop': el => doStop(el.dataset.id, el.dataset.role),
+  'app-restart': el => doRestart(el.dataset.id),
+  'app-update': el => doUpdate(el.dataset.id),
+  'app-refresh-db': el => doRefreshDB(el.dataset.id),
+  'app-delete': el => doDelete(el.dataset.id),
 
+  'app-add': () => openAddModal(),
+  'app-edit': el => openEditModal(el.dataset.id),
+  'app-cancel': () => closeAppModal(),
+  'app-save': () => submitAppForm(),
+  'app-detect': () => detectProject(),
+  'app-stack': () => renderStackFields(),
+  'app-field': el => checkRequired(el.id, el.getAttribute('aria-describedby'), false),
 
-function esc(str = '') {
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') {
-    closeDrawer();
-    closeAppModal();
-  }
+  'errors-open': el => openDrawer(el.dataset.id, el.dataset.role),
+  'errors-close': () => closeDrawer(),
+  'errors-clear': () => clearErrors(),
+  'errors-filter': () => loadDrawerErrors(),
+  'traceback': el => toggleTraceback(el),
 });
 
 (async () => {
