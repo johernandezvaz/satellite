@@ -60,11 +60,11 @@ function setConn(ok) {
 // ── Navegación ──
 
 function showView(name) {
-  $('panelView').hidden = name !== 'panel';
-  $('sqlView').hidden = name !== 'sql';
-  $('navPanel').toggleAttribute('aria-current', false);
-  $('navSql').toggleAttribute('aria-current', false);
-  $(name === 'sql' ? 'navSql' : 'navPanel').setAttribute('aria-current', 'page');
+  for (const [view, nav] of [['panel', 'navPanel'], ['sql', 'navSql'], ['console', 'navConsole']]) {
+    $(`${view}View`).hidden = view !== name;
+    if (view === name) $(nav).setAttribute('aria-current', 'page');
+    else $(nav).removeAttribute('aria-current');
+  }
 }
 
 function closeSidebar() {
@@ -74,7 +74,9 @@ function closeSidebar() {
 /** Vuelve a la vista de proyectos; false si el editor SQL tiene una transacción abierta. */
 function goToPanel() {
   closeSidebar();
-  return $('sqlView').hidden || closeSqlView();
+  if (!$('sqlView').hidden) return closeSqlView();
+  showView('panel');
+  return true;
 }
 
 function goToProject(id) {
@@ -93,6 +95,11 @@ function handleMsg(msg) {
       appsMap = {};
       msg.apps.forEach(a => { appsMap[a.id] = a; });
       renderAll();
+      setConsoleState(msg.console);
+      break;
+
+    case 'console':
+      setConsoleState(msg);
       break;
 
     case 'apps': {
@@ -322,6 +329,7 @@ function serviceRowHTML(app, svc) {
       <span class="service-metric mono-sm" title="Puerto">:${esc(svc.port)}</span>
       <span class="service-metric service-uptime" data-slot="uptime" title="Tiempo en ejecución">—</span>
       <span class="service-acts">
+        <button type="button" class="icon-btn icon-btn-sm console-only" data-action="console-here" ${target} data-tip="Consola aquí" aria-label="Consola en la carpeta de ${kind}">${icon('terminal')}</button>
         <button type="button" class="icon-btn icon-btn-sm" data-action="app-start" ${target} data-slot="start" data-tip="Iniciar" aria-label="Iniciar ${kind}">${icon('play')}</button>
         <button type="button" class="icon-btn icon-btn-sm icon-btn-danger" data-action="app-stop" ${target} data-slot="stop" data-tip="Detener" aria-label="Detener ${kind}">${icon('stop')}</button>
       </span>
@@ -353,6 +361,7 @@ function cardInnerHTML(app) {
       <span class="project-tools">
         ${tool('app-update', 'update', 'download', 'Actualizar')}
         ${tool('app-refresh-db', 'db', 'database', 'Volver a detectar la BD')}
+        ${tool('console-here', 'console', 'terminal', 'Consola aquí', 'console-only')}
         ${tool('env-open', 'env', 'key', 'Variables de entorno')}
         ${tool('app-edit', 'edit', 'edit', 'Editar')}
         ${tool('app-delete', 'delete', 'trash', 'Eliminar', 'icon-btn-danger')}

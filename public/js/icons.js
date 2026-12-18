@@ -15,6 +15,7 @@ const ICON_SHAPES = {
   satellite: '<circle cx="8" cy="8" r="2.5"/><path d="M12.6 3.4c1.2 1.2-.1 4.4-3 7.3s-6.1 4.2-7.3 3c-1.2-1.2.1-4.4 3-7.3s6.1-4.2 7.3-3z"/>',
   grid: '<rect x="2" y="2" width="5" height="5" rx="1.25"/><rect x="9" y="2" width="5" height="5" rx="1.25"/><rect x="2" y="9" width="5" height="5" rx="1.25"/><rect x="9" y="9" width="5" height="5" rx="1.25"/>',
   database: '<ellipse cx="8" cy="3.75" rx="5.5" ry="2"/><path d="M2.5 3.75v8.5c0 1.1 2.46 2 5.5 2s5.5-.9 5.5-2v-8.5M2.5 8c0 1.1 2.46 2 5.5 2s5.5-.9 5.5-2"/>',
+  terminal: '<rect x="1.75" y="2.5" width="12.5" height="11" rx="1.5"/><path d="M4.5 6l2.25 2-2.25 2M8.5 10.25h3"/>',
   menu: '<path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>',
   user: '<circle cx="8" cy="5.25" r="2.75"/><path d="M2.5 14c0-3 2.46-4.75 5.5-4.75S13.5 11 13.5 14"/>',
   logout: '<path d="M10 2h2.5A1.5 1.5 0 0114 3.5v9a1.5 1.5 0 01-1.5 1.5H10M6.5 11l3-3-3-3M9.5 8H2"/>',

@@ -13,6 +13,7 @@
 4. [Mecanismo de Detección de Bases de Datos](#-mecanismo-de-detección-de-bases-de-datos)
 5. [Autenticación & Seguridad](#-autenticación--seguridad)
    - [Editor de variables de entorno](#editor-de-variables-de-entorno)
+   - [Consola web](#consola-web)
 6. [API REST & Comunicación WebSocket](#-api-rest--comunicación-websocket)
 7. [Ciclo de Vida de Procesos & Health Check](#-ciclo-de-vida-de-procesos--health-check)
 8. [Dependencias & Stack Tecnológico](#-dependencias--stack-tecnológico)
@@ -74,6 +75,7 @@ Cualquier otra combinación se rechaza con `400` y un mensaje claro. El registro
 | `lib/env.js` | Qué `.env` usa cada servicio y entorno de los procesos hijos |
 | `lib/envfile.js` | Parser de `.env` que conserva el archivo byte a byte; aplica cambios por clave |
 | `lib/env-discovery.js` / `lib/env-store.js` / `lib/env-routes.js` | Descubrimiento de `.env`, escritura atómica y respaldos, API del editor |
+| `lib/shell-console.js` | Consola web: encendido con contraseña, pases, consolas `node-pty` y bitácora |
 | `lib/detect-db.js` / `lib/detect-project.js` | Detección de BD por servicio y autodetección de stack |
 | `lib/steps.js` | Pasos de actualización (git, pip, migrate) sin shell, con timeout |
 
@@ -181,6 +183,21 @@ CREATE TABLE IF NOT EXISTS env_audit (
 );
 ```
 
+### Tabla: `console_audit`
+
+Bitácora de la consola web. **No guarda lo que se escribe ni la salida**, solo los eventos.
+
+```sql
+CREATE TABLE IF NOT EXISTS console_audit (
+  id          SERIAL PRIMARY KEY,
+  user_email  TEXT,
+  ip          TEXT,
+  action      TEXT NOT NULL CHECK (action IN ('enable','disable','denied','open','close')),
+  detail      TEXT,                   -- duración, motivo del apagado o carpeta de la consola
+  created_at  TIMESTAMPTZ DEFAULT NOW()
+);
+```
+
 ### Tabla: `users`
 
 Almacena las credenciales de acceso administrativo al panel.
@@ -254,6 +271,19 @@ Pestaña **Variables de entorno** del detalle de cada app (botón con icono de l
 - **Plantilla**: si junto al archivo hay `<archivo>.example` o `.env.example` (`.sample`, `.template`), muestra las claves que faltan (botón "agregar") y las extras (solo informativo).
 - **No se borran archivos** desde Satellite.
 
+### Consola web
+
+PowerShell en el navegador (xterm.js + `node-pty`) para clonar repos, instalar dependencias o correr Prisma sin entrar al servidor. Ejecuta **cualquier comando** con la cuenta de Windows que corre Satellite.
+
+- **Interruptor maestro**: solo existe con `SATELLITE_SHELL=1` en el `.env` de Satellite. Sin esa línea no hay botones y las rutas responden `404`.
+- **Encendido**: siempre arranca apagada. Se enciende desde la vista **Consola** con la contraseña y una duración (30 min, 1 h o 4 h). Comparte el límite de intentos del login.
+- **Apagado**: a mano (sin contraseña), al vencer el tiempo, al cerrar sesión o al reiniciar Satellite. Termina todas las consolas y sus procesos hijos.
+- **Pase**: la cookie no basta, porque el navegador también la envía a las apps de otros puertos del mismo servidor. Al encender se entrega un pase aleatorio ligado a la sesión, que el cliente guarda en `sessionStorage` y manda como primer mensaje. El upgrade exige además `Origin` igual al `Host`.
+- **Consolas**: hasta 6 a la vez. Sobreviven a recargar la página. "Consola aquí" abre en la carpeta del proyecto o del servicio; en servicios Python con el venv ya activo. Los botones de comandos solo escriben; se ejecutan con Enter.
+- **Entorno**: no recibe las variables del `.env` de Satellite, pero quien la usa puede leer ese archivo como cualquier otro.
+- **Política de ejecución**: se lanza con `-ExecutionPolicy RemoteSigned` solo para ese proceso, para que funcionen `npm` y `pnpm`. No cambia la configuración de Windows.
+- **Red**: por HTTP el tráfico viaja sin cifrar, incluida la contraseña. Usarla en red confiable, VPN o detrás de HTTPS.
+
 ---
 
 ## 📡 API REST & Comunicación WebSocket
@@ -323,6 +353,17 @@ Validaciones (todo se guarda en una transacción):
 
 Autodetección (`POST /api/apps/detect`): busca en la raíz y en `frontend`, `web`, `client`, `backend`, `api`, `server`. Next.js por `next` en `dependencies` (`pnpm-lock.yaml` → pnpm, `package-lock.json` → npm; avisa si falta el script `serve`); Django por `manage.py` (`DJANGO_SETTINGS_MODULE` → `<proyecto>.wsgi:application`); FastAPI / Flask por `requirements.txt` o `pyproject.toml`, con la entrada buscada en `main.py`, `app.py`, `app/main.py`, `src/main.py`, `wsgi.py` (`X = FastAPI(`, `X = Flask(` o `def create_app(`). Sin Next.js, FastAPI o Flask se sugieren como stack `fastapi` o `flask` (un solo servicio `api`). Reporta el venv encontrado o su ausencia. Los puertos propuestos son los siguientes libres de 4551–4561 (y desde 4562 si se agota).
 
+### Endpoints de la consola (Protegidos)
+Responden `404` sin `SATELLITE_SHELL=1`.
+
+| Método | Ruta | Descripción |
+|--------|------|-------------|
+| `POST` | `/api/console/enable` | `{ password, minutes: 30\|60\|240 }` → `{ pass, expiresAt }`. Encendida, extiende el tiempo y da un pase nuevo |
+| `POST` | `/api/console/disable` | Apaga y termina todas las consolas |
+| `GET` | `/api/console/audit` | Últimos 100 eventos de `console_audit` |
+
+`ws://localhost:4570/ws/console`: el cliente manda `auth { pass }` y luego `open { appId?, role?, cols, rows }`, `input`, `resize` y `close`; recibe `ready`, `opened`, `data`, `exit`, `closed`, `state`, `off { reason }` y `error`. Cierra con `4001` (pase inválido) o `4003` (consola apagada).
+
 ### Eventos WebSocket (`ws://localhost:4570`)
 - `init`: Envía la lista completa de aplicaciones y estados al conectar.
 - `apps`: Notifica cambios en la lista de aplicaciones registradas.
@@ -331,6 +372,7 @@ Autodetección (`POST /api/apps/detect`): busca en la raíz y en `frontend`, `we
 - `error`: `{ id, service, error: { ts, line, multiline? } }` — error capturado (un traceback completo llega como un solo error multilínea).
 - `update`: progreso de la actualización: `pulling`, `step` (`{ service, label, phase: start|done|warn|fail, output? }`), `success` (con `warnings`) o `error`.
 - `db_update`: `{ id, service, database }` — nueva metadata de BD de un servicio.
+- `console`: `{ available, enabled, expiresAt }` — la consola web se encendió, extendió o apagó. `init` incluye el mismo estado.
 - `env_update`: `{ appId, file }` — un `.env` de la app cambió desde el editor. Nunca lleva valores.
 
 ---
@@ -403,6 +445,7 @@ Copiar `.env.example` a `.env` en la raíz del proyecto y completarlo. `.env` **
 ```env
 DATABASE_URL=postgresql://postgres:TU_PASSWORD@localhost:5432/satellite
 SESSION_SECRET=   # node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+# SATELLITE_SHELL=1   # opcional: habilita la consola web
 ```
 
 ### 3. Instalación de Dependencias
@@ -423,7 +466,7 @@ Las pruebas de punta a punta crean y borran BD temporales `satellite_*` en el se
 ```powershell
 $env:SATELLITE_TEST_PYTHON = 'C:\satellite-test-venv\Scripts\python.exe'; pnpm test
 ```
-Las carpetas de ejemplo por stack están en `tests/fixtures/`. Las pruebas del editor de `.env` (`tests/env/`) no necesitan Postgres: montan las rutas reales en Express con una BD falsa en memoria.
+Las carpetas de ejemplo por stack están en `tests/fixtures/`. Las pruebas del editor de `.env` (`tests/env/`) no necesitan Postgres: montan las rutas reales en Express con una BD falsa en memoria. Las de la consola (`tests/console/`) tampoco; una de ellas abre una PowerShell real.
 
 ### 6. Iniciar Satellite
 ```bash
@@ -443,5 +486,5 @@ Al modificar o extender Satellite, seguir estas pautas obligatorias:
 2. **Valores de `.env` y credenciales**: los valores nunca viajan ni se muestran por defecto; solo se revelan uno por uno, con contraseña reciente, y todo queda auditado (sin valores). La detección de BD solo expone tipo y nombre. Ningún listado, evento WS, log ni fila de auditoría puede llevar valores.
 3. **Procesos en Windows**: Al interactuar con procesos del sistema operativo, utilizar siempre `tree-kill` para evitar procesos huérfanos en segundo plano.
 4. **Validación de Puertos y Slugs**: Al agregar o editar apps, validar unicidad de `id` y de los puertos de **todos** los servicios (y el 4570) antes de persistir en PostgreSQL.
-5. **Sin shell**: los procesos administrados y los pasos de actualización se lanzan siempre con `shell: false`. Para un tipo de servicio nuevo, agregar un runner en `lib/runners/`; para un stack nuevo, una entrada en `lib/stacks.js`. No tocar el ciclo de vida para eso.
+5. **Sin shell**: los procesos administrados y los pasos de actualización se lanzan siempre con `shell: false` (la única excepción es la consola web, `lib/shell-console.js`). Para un tipo de servicio nuevo, agregar un runner en `lib/runners/`; para un stack nuevo, una entrada en `lib/stacks.js`. No tocar el ciclo de vida para eso.
 6. **Entorno de los hijos**: nunca pasar a las apps administradas las variables del `.env` de Satellite.

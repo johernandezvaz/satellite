@@ -26,6 +26,7 @@ const { getRunner, RUNNERS } = require('./lib/runners');
 const { createLifecycle, isPortInUse } = require('./lib/lifecycle');
 const { detectProject, suggestPorts } = require('./lib/detect-project');
 const { createGrouper } = require('./lib/log-classifier');
+const { createShellConsole, CONSOLE_PATH } = require('./lib/shell-console');
 
 let SESSION_SECRET;
 try {
@@ -49,7 +50,11 @@ const sessionMiddleware = session({
   },
 });
 
-const { wss, closeSession: closeSessionSockets } = createAuthenticatedWss(server, sessionMiddleware);
+const { wss, extraWss: consoleWss, closeSession: closeSessionSockets } = createAuthenticatedWss(server, sessionMiddleware, {
+  path: CONSOLE_PATH,
+  allow: req => shellConsole.allowUpgrade(req),
+  maxPayload: 1024 * 1024,
+});
 const loginRateLimiter = createLoginRateLimiter({ max: 5, windowMs: 60_000 });
 
 const PORT = process.env.PORT || 4570;
@@ -175,6 +180,30 @@ const lifecycle = createLifecycle({
   },
 });
 
+// Consola web (lib/shell-console.js). node-pty es nativo: solo se carga si la función está habilitada.
+function loadPty() {
+  if (process.env.SATELLITE_SHELL !== '1') return null;
+  try { return require('node-pty'); } catch (err) {
+    console.error(`  [consola] No disponible, no se pudo cargar node-pty: ${err.message}`);
+    return null;
+  }
+}
+const pty = loadPty();
+const shellConsole = createShellConsole({
+  available: Boolean(pty),
+  spawn: (...args) => pty.spawn(...args),
+  db,
+  findApp,
+  resolveServiceCwd,
+  buildEnv: () => buildChildEnv({
+    baseEnv: process.env,
+    satelliteKeys: [...SATELLITE_ENV_KEYS, 'DATABASE_URL', 'SESSION_SECRET'],
+  }),
+  defaultCwd: path.dirname(__dirname), // donde está Satellite, junto a los demás repos
+  broadcast,
+});
+consoleWss.on('connection', shellConsole.onConnection);
+
 async function reconcileAll() {
   for (const appData of apps) {
     for (const unit of unitsOf(appData)) {
@@ -279,6 +308,8 @@ for (const [route, dir] of [
   ['instrument-serif', '@fontsource/instrument-serif/files'],
   ['jetbrains-mono', '@fontsource/jetbrains-mono/files'],
   ['codemirror', 'codemirror'],
+  ['xterm', '@xterm/xterm'],
+  ['xterm-fit', '@xterm/addon-fit'],
 ]) {
   app.use(`/vendor/${route}`, express.static(path.join(__dirname, 'node_modules', dir), { index: false }));
 }
@@ -309,6 +340,7 @@ app.post('/api/auth/login', loginRateLimiter.middleware, async (req, res) => {
 
 app.post('/api/auth/logout', (req, res) => {
   const sid = req.sessionID;
+  shellConsole.sessionClosed(sid).catch(err => console.error('[consola]', err.message));
   req.session.destroy(() => {
     closeSessionSockets(sid);
     res.json({ success: true });
@@ -339,6 +371,8 @@ createEnvRoutes({
   refreshDatabases,
   backups: createBackupStore(path.join(__dirname, '.satellite-env-backups')),
 });
+
+shellConsole.routes(app, { requireAuth, rateLimiter: loginRateLimiter });
 
 app.get('/api/apps', requireAuth, (req, res) => {
   res.json(publicApps());
@@ -783,6 +817,7 @@ wss.on('connection', (ws) => {
   ws.send(JSON.stringify({
     type: 'init',
     apps: publicApps(),
+    console: shellConsole.state(),
   }));
 });
 

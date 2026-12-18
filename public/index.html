@@ -8,10 +8,12 @@
   <meta name="description" content="Panel centralizado de gestión para aplicaciones del ecosistema Safe Demo." />
   <link rel="stylesheet" href="/vendor/codemirror/lib/codemirror.css" />
   <link rel="stylesheet" href="/vendor/codemirror/addon/hint/show-hint.css" />
+  <link rel="stylesheet" href="/vendor/xterm/css/xterm.css" />
   <link rel="stylesheet" href="/css/tokens.css" />
   <link rel="stylesheet" href="/css/base.css" />
   <link rel="stylesheet" href="/css/components.css" />
   <link rel="stylesheet" href="/css/views/panel.css" />
+  <link rel="stylesheet" href="/css/views/console.css" />
   <link rel="stylesheet" href="/css/legacy.css" />
   <link rel="stylesheet" href="sql.css" />
   <link rel="stylesheet" href="env.css" />
@@ -25,6 +27,7 @@
     <div class="top-nav-brand"><svg class="icon" width="24" height="24" aria-hidden="true"><use href="#i-satellite" /></svg><span>Satellite</span></div>
 
     <div class="top-nav-right">
+      <button type="button" class="btn btn-sm console-badge" id="consoleBadge" data-action="nav-console" title="Abrir la consola" hidden><svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-terminal" /></svg><span id="consoleBadgeText"></span></button>
       <div class="conn" id="connBadge" data-state="connecting" role="status">
         <span class="dot"></span>
         <span id="connLabel">Conectando…</span>
@@ -38,6 +41,7 @@
     <nav class="sidebar-group">
       <button type="button" class="sidebar-item" id="navPanel" data-action="nav-panel" aria-current="page" title="Proyectos"><svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-grid" /></svg><span>Proyectos</span></button>
       <button type="button" class="sidebar-item" id="navSql" data-action="nav-sql" title="SQL"><svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-database" /></svg><span>SQL</span></button>
+      <button type="button" class="sidebar-item console-only" id="navConsole" data-action="nav-console" title="Consola"><svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-terminal" /></svg><span>Consola</span></button>
     </nav>
     <div class="overline sidebar-title" id="sidebarTitle">Proyectos</div>
     <nav class="sidebar-group" id="sidebarProjects" aria-labelledby="sidebarTitle"></nav>
@@ -65,6 +69,45 @@
         <h2 class="empty-title">Aún no hay proyectos</h2>
         <p>Agrega el primero para iniciarlo y vigilarlo desde aquí.</p>
         <button type="button" class="btn btn-primary" data-action="app-add"><svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-plus" /></svg>Agregar proyecto</button>
+      </div>
+    </section>
+
+    <section class="console-view" id="consoleView" aria-labelledby="consoleTitle" hidden>
+      <div class="view-head">
+        <div>
+          <h1 class="view-title" id="consoleTitle">Consola</h1>
+          <p class="console-sub" id="consoleRemaining" hidden></p>
+        </div>
+        <div class="console-head-acts">
+          <button type="button" class="btn btn-ghost" data-action="console-audit"><svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-history" /></svg>Bitácora</button>
+          <button type="button" class="btn btn-ghost" id="consoleExtend" data-action="console-unlock" hidden>Extender</button>
+          <button type="button" class="btn btn-danger" id="consoleOff" data-action="console-off" hidden>Apagar</button>
+        </div>
+      </div>
+
+      <div class="empty-state" id="consoleGate">
+        <svg class="icon" width="32" height="32" aria-hidden="true"><use href="#i-terminal" /></svg>
+        <h2 class="empty-title" id="consoleGateTitle"></h2>
+        <p id="consoleGateText"></p>
+        <button type="button" class="btn btn-primary" id="consoleGateBtn" data-action="console-unlock"></button>
+      </div>
+
+      <div class="console-work" id="consoleWork" hidden>
+        <div class="console-bar">
+          <div class="console-tabs" id="consoleTabs" role="tablist" aria-label="Consolas abiertas"></div>
+          <select class="input console-target" id="consoleTarget" data-change="console-target" aria-label="Abrir una consola nueva en"></select>
+        </div>
+        <div class="empty-state" id="consoleEmpty">
+          <h2 class="empty-title">Sin consolas abiertas</h2>
+          <p>Elige una carpeta arriba o usa el icono de consola de un proyecto.</p>
+          <button type="button" class="btn btn-primary" data-action="console-new"><svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-plus" /></svg>Abrir en la carpeta general</button>
+        </div>
+        <p class="console-cwd mono-sm" id="consoleCwd" hidden></p>
+        <div class="console-terms" id="consoleTerms" hidden></div>
+        <div class="console-commands" id="consoleCommands" hidden>
+          <span class="overline">Escribir comando</span>
+          <div class="console-command-list" id="consoleCommandList"></div>
+        </div>
       </div>
     </section>
 
@@ -314,6 +357,41 @@
     </form>
   </div>
 
+  <div class="modal" id="consoleModal" role="dialog" aria-modal="true" aria-labelledby="consoleModalTitle">
+    <form class="modal-body" data-submit="console-submit" novalidate>
+      <h2 class="modal-title" id="consoleModalTitle">Encender la consola</h2>
+      <p class="confirm-body">La consola ejecuta cualquier comando en el servidor con la cuenta de Windows de Satellite. Se apaga sola al terminar el tiempo, al cerrar sesión o al reiniciar Satellite.</p>
+      <div class="field">
+        <label class="field-label" for="consolePassword">Contraseña</label>
+        <input type="password" id="consolePassword" class="input" autocomplete="current-password" required aria-describedby="consoleError" />
+        <span class="field-error" id="consoleError" role="alert"></span>
+      </div>
+      <div class="field">
+        <label class="field-label" for="consoleMinutes">Duración desde ahora</label>
+        <select id="consoleMinutes" class="input">
+          <option value="30">30 minutos</option>
+          <option value="60" selected>1 hora</option>
+          <option value="240">4 horas</option>
+        </select>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" data-action="console-cancel">Cancelar</button>
+        <button type="submit" class="btn btn-primary" id="consoleSubmit">Encender</button>
+      </div>
+    </form>
+  </div>
+
+  <aside class="drawer" id="consoleAudit" role="dialog" aria-modal="true" aria-labelledby="consoleAuditTitle">
+    <header class="drawer-head">
+      <div class="drawer-heading">
+        <h2 class="drawer-title" id="consoleAuditTitle">Bitácora de la consola</h2>
+        <p class="drawer-sub">Encendidos, apagados y consolas abiertas. No guarda lo que escribes.</p>
+      </div>
+      <button type="button" class="icon-btn" data-action="console-audit-close" aria-label="Cerrar bitácora"><svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-close" /></svg></button>
+    </header>
+    <div class="console-audit-list" id="consoleAuditList" tabindex="0"></div>
+  </aside>
+
   <div class="toasts" id="toastContainer"></div>
 
   <script src="/vendor/codemirror/lib/codemirror.js"></script>
@@ -321,10 +399,13 @@
   <script src="/vendor/codemirror/addon/hint/show-hint.js"></script>
   <script src="/vendor/codemirror/addon/hint/sql-hint.js"></script>
   <script src="/vendor/codemirror/addon/edit/matchbrackets.js"></script>
+  <script src="/vendor/xterm/lib/xterm.js"></script>
+  <script src="/vendor/xterm-fit/lib/addon-fit.js"></script>
   <script src="/js/ui.js"></script>
   <script src="app.js"></script>
   <script src="sql.js"></script>
   <script src="env.js"></script>
+  <script src="/js/console.js"></script>
 </body>
 
 </html>

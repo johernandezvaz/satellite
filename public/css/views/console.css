@@ -1,0 +1,203 @@
+/* Vista Consola. Solo consume css/tokens.css. */
+
+/* Sin SATELLITE_SHELL=1 no aparece ningún acceso. */
+body:not([data-console]) .console-only {
+  display: none;
+}
+
+body[data-console] .service-acts {
+  width: 84px;
+}
+
+.console-badge {
+  background: var(--amber-tint);
+  border-color: var(--amber-line);
+  color: var(--amber-ink);
+}
+
+.console-view {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - var(--nav-h) - var(--space-xl) * 2);
+  min-height: 420px;
+  margin-bottom: calc(var(--space-xl) - var(--space-section));
+}
+
+.console-view .view-head {
+  margin-bottom: var(--space-md);
+}
+
+.console-head-acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-xs);
+}
+
+.console-sub {
+  margin-top: var(--space-xxs);
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.console-work {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--canvas);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-lg);
+}
+
+.console-bar {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: var(--space-sm);
+  min-height: 44px;
+  padding: 0 var(--space-sm);
+  background: var(--surface);
+  border-bottom: 1px solid var(--hairline-soft);
+}
+
+.console-tabs {
+  display: flex;
+  flex: 1;
+  align-self: stretch;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.console-tab {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  border-bottom: 2px solid transparent;
+}
+
+.console-tab:has([aria-selected="true"]) {
+  border-bottom-color: var(--accent);
+}
+
+.console-tab-name {
+  align-self: stretch;
+  max-width: 240px;
+  padding: 0 var(--space-xxs) 0 var(--space-sm);
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font: 500 var(--text-sm) var(--font-sans);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* La barra recorta por scroll: el anillo va hacia dentro. */
+.console-tab button:focus-visible {
+  outline-offset: -2px;
+}
+
+.console-tab-name:hover,
+.console-tab-name[aria-selected="true"] {
+  color: var(--ink);
+}
+
+.console-target {
+  flex-shrink: 0;
+  width: 200px;
+  height: 28px;
+  font: 400 var(--text-sm) var(--font-sans);
+}
+
+.console-cwd {
+  flex-shrink: 0;
+  padding: var(--space-xs) var(--space-sm) 0;
+  overflow: hidden;
+  color: var(--ink-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-terms {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-xs) var(--space-sm);
+}
+
+.console-term {
+  height: 100%;
+}
+
+.console-commands {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: var(--space-sm);
+  padding: var(--space-xs) var(--space-sm);
+  background: var(--surface);
+  border-top: 1px solid var(--hairline-soft);
+}
+
+.console-commands .overline {
+  flex-shrink: 0;
+}
+
+.console-command-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+.console-command-list .btn {
+  font: 400 var(--text-mono-sm) var(--font-mono);
+}
+
+.console-audit-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--canvas);
+}
+
+.console-audit-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xxs) var(--space-xs);
+  padding: var(--space-sm) var(--space-lg);
+  border-bottom: 1px solid var(--hairline-soft);
+  color: var(--ink-muted);
+}
+
+.console-audit-detail {
+  flex-basis: 100%;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.console-audit-note {
+  padding: var(--space-lg);
+  color: var(--ink-muted);
+}
+
+@media (max-width: 639px) {
+  .console-badge span {
+    display: none;
+  }
+
+  .console-bar,
+  .console-commands {
+    flex-wrap: wrap;
+  }
+
+  .console-bar {
+    padding-bottom: var(--space-xs);
+  }
+
+  .console-tabs {
+    flex-basis: 100%;
+    min-height: 40px;
+  }
+}

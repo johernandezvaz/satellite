@@ -114,6 +114,18 @@ async function initDB() {
   `);
   await query('CREATE INDEX IF NOT EXISTS env_audit_app_idx ON env_audit (app_id, created_at DESC)');
 
+  // Bitácora de la consola web: encendidos, apagados y consolas abiertas. No guarda lo que se escribe.
+  await query(`
+    CREATE TABLE IF NOT EXISTS console_audit (
+      id          SERIAL PRIMARY KEY,
+      user_email  TEXT,
+      ip          TEXT,
+      action      TEXT NOT NULL CHECK (action IN ('enable','disable','denied','open','close')),
+      detail      TEXT,
+      created_at  TIMESTAMPTZ DEFAULT NOW()
+    )
+  `);
+
   // Los usuarios se administran solo con scripts/create-user.js y scripts/reset-password.js.
 }
 
@@ -267,6 +279,19 @@ async function getEnvAudit(appId, limit = 100) {
   return res.rows;
 }
 
+async function insertConsoleAudit({ userEmail, ip, action, detail = null }) {
+  await query('INSERT INTO console_audit (user_email, ip, action, detail) VALUES ($1, $2, $3, $4)',
+    [userEmail || null, ip || null, action, detail]);
+}
+
+async function getConsoleAudit(limit = 100) {
+  const res = await query(`
+    SELECT id, user_email AS "userEmail", ip, action, detail, created_at AS "createdAt"
+    FROM console_audit ORDER BY created_at DESC, id DESC LIMIT $1
+  `, [limit]);
+  return res.rows;
+}
+
 async function getUserById(id) {
   const res = await query('SELECT id, email, password_hash FROM users WHERE id = $1', [id]);
   return res.rows[0] || null;
@@ -330,6 +355,8 @@ module.exports = {
   getSqlAudit,
   insertEnvAudit,
   getEnvAudit,
+  insertConsoleAudit,
+  getConsoleAudit,
   getUserById,
   transaction,
 };
